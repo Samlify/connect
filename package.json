@@ -1,0 +1,24 @@
+{
+  "name": "@samlify/connect",
+  "version": "0.5.2",
+  "description": "Samlify inside Claude Code in the terminal: recall from your own history before each prompt, and the saving it makes.",
+  "license": "SEE LICENSE IN LICENSE",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "samlify-connect": "bin/samlify-connect.mjs",
+    "samlify": "bin/samlify.mjs",
+    "samlify-ext": "bin/samlify-ext.mjs"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test --test-concurrency=1 test/*.test.mjs"
+  }
+}

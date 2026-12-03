@@ -1,0 +1,45 @@
+[CHECK: lawyer] Draft of 3 December 2026, modelled on the structure of the PolyForm licenses. Not reviewed yet.
+
+Samlify Source-Available License 1.0
+
+Copyright (c) 2026 Samlify. All rights reserved, except as granted below.
+
+This is not an open source license.
+
+1. Acceptance. By reading, building or using the software, you agree to these terms. If you do not agree, you may not
+do any of those things.
+
+2. Reading, auditing and building. You may read the source code, audit it, run its tests, and build it, by yourself or
+with tools and AI assistants you choose, to check what it does and that a package Samlify publishes matches it. You may
+publish what you find, including short quotes of the code needed to explain a finding.
+
+3. Use. You may run the software only while you, or the organisation you work for, hold an active Samlify
+subscription, a free trial of one, or written permission from Samlify. When that ends, your right to run it ends.
+
+4. Limits. You may not:
+   a. copy, distribute, sublicense, sell or rent the software or any build of it, changed or unchanged, except the
+      quotes allowed in section 2;
+   b. use the software, or anything derived from it, to offer a product or service that competes with Samlify;
+   c. change the software to remove or work around a check of the subscription, the signature of an update, or the
+      notices in it;
+   d. remove or change any copyright, license or ownership notice.
+
+5. Changes for yourself. You may change the software on your own computers to audit or test it. You may not run a
+changed copy against Samlify's service, and changes are covered by section 4.
+
+6. Feedback. If you send Samlify a suggestion or a fix, Samlify may use it without any duty to you.
+
+7. Notices. A quote you publish under section 2 must name Samlify Connect and this license.
+
+8. No warranty. The software is provided as is, without any warranty, express or implied, including fitness for a
+particular purpose and non-infringement.
+
+9. No liability. To the extent the law allows, Samlify is not liable for any damage that arises from the software or
+from these terms, whatever the legal theory.
+
+10. Ending. If you break these terms, your rights under them end at once. If you stop the breach and tell Samlify within
+30 days of learning of it, your rights come back, once.
+
+11. Law. These terms are governed by the laws of Sweden. [CHECK: lawyer: venue and company name]
+
+Contact: hello@samlify.com
