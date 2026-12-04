@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { redact } from './redact.mjs';
 import { COPY } from './continued.mjs';
+import { exclusions, excluded } from './off.mjs';
 
 // readMax: the most of one file read at a time, so memory stays small whatever the size of a session file.
 export const SYNC = Object.freeze({ chunk: 2000, perRun: 400, maxDays: 30, minChars: 12, readMax: 4 * 1024 * 1024 });
@@ -89,7 +90,7 @@ export function turnOf(line) {
   const at = Date.parse(d.timestamp);
   if (!Number.isSafeInteger(at) || at <= 0) return null;
   const folder = typeof d.cwd === 'string' && d.cwd ? path.basename(d.cwd) : 'Claude Code';
-  return { at, source: `${folder.slice(0, 50)} · Claude Code · ${d.type === 'user' ? 'you' : 'Claude'}`, text: redact(text) };
+  return { at, source: `${folder.slice(0, 50)} · Claude Code · ${d.type === 'user' ? 'you' : 'Claude'}`, text: redact(text), cwd: d.cwd };
 }
 
 // A long turn as parts of at most SYNC.chunk characters, cut at line ends where it can.
@@ -109,11 +110,15 @@ export function chunks(text, size = SYNC.chunk) {
 // { items, offsets }: up to `limit` library items written since `offsets` ({ file: byte }), and the offsets after
 // them. A file is read up to the last line whose items all fit, so nothing is skipped and nothing is sent twice; only a
 // single turn of more than `limit` parts is cut to its first `limit`.
-export function turnsSince(offsets = {}, { env = process.env, now = Date.now(), limit = SYNC.perRun } = {}) {
+// A project excluded from Samlify (off.mjs) is read past: the offsets move on, and none of its text is kept.
+export function turnsSince(offsets = {}, { env = process.env, now = Date.now(), limit = SYNC.perRun, ex = exclusions(env) } = {}) {
   const items = [];
   const files = transcriptFiles(env, now - SYNC.maxDays * 86_400_000);
   // Only files still in the window are remembered: the offsets file does not grow with every session ever held.
   const next = Object.fromEntries(files.filter((f) => Number.isSafeInteger(offsets[f])).map((f) => [f, offsets[f]]));
+  // A line with no folder of its own counts as excluded once any project is (off.mjs excluded).
+  const out = new Map();
+  const isOut = (cwd) => (out.has(cwd) ? out.get(cwd) : out.set(cwd, excluded(cwd, ex)).get(cwd));
   for (const f of files) {
     if (items.length >= limit) break;
     const from = Number.isSafeInteger(next[f]) ? next[f] : 0;
@@ -121,7 +126,8 @@ export function turnsSince(offsets = {}, { env = process.env, now = Date.now(), 
     let at = from;
     let full = false;
     for (const line of lines) {
-      const turn = turnOf(line);
+      let turn = turnOf(line);
+      if (turn && isOut(turn.cwd)) turn = null;
       const parts = turn && turn.at >= now - SYNC.maxDays * 86_400_000 ? chunks(turn.text).map((text) => ({ at: turn.at, source: turn.source, text })) : [];
       if (items.length + parts.length > limit) {
         full = true;

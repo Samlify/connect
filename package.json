@@ -1,6 +1,6 @@
 {
   "name": "@samlify/connect",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "description": "Samlify inside Claude Code in the terminal: recall from your own history before each prompt, and the saving it makes.",
   "license": "SEE LICENSE IN LICENSE",
   "private": true,

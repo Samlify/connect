@@ -33,15 +33,17 @@ export function build(out = fs.mkdtempSync(path.join(os.tmpdir(), 'samlify-conne
   const src = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const [bin, pre] = esbuild();
   execFileSync(bin, [...pre, path.join(ROOT, 'bin', 'samlify-connect.mjs'), '--bundle', '--platform=node', '--format=esm', '--target=node22',
-    '--minify', '--legal-comments=inline', `--banner:js=${BANNER}`, `--outfile=${path.join(pkgDir, 'bin', 'samlify-connect.mjs')}`], { stdio: ['ignore', 'ignore', 'inherit'] });
+    '--minify', '--legal-comments=inline', '--charset=utf8', `--banner:js=${BANNER}`, `--outfile=${path.join(pkgDir, 'bin', 'samlify-connect.mjs')}`], { stdio: ['ignore', 'ignore', 'inherit'] });
   fs.writeFileSync(path.join(pkgDir, 'bin', 'samlify.mjs'), "#!/usr/bin/env node\nglobalThis.samlifyWrap=true;await import('./samlify-connect.mjs');\n", { mode: 0o755 });
   fs.writeFileSync(path.join(pkgDir, 'bin', 'samlify-ext.mjs'), "#!/usr/bin/env node\nglobalThis.samlifyExt=true;await import('./samlify-connect.mjs');\n", { mode: 0o755 });
   fs.chmodSync(path.join(pkgDir, 'bin', 'samlify-connect.mjs'), 0o755);
   // The closed core as it is in the repository, already minified (scripts/build-core.mjs; src/core-box.mjs loads it
   // next to the bundle).
   fs.copyFileSync(path.join(ROOT, 'src', 'core.min.js'), path.join(pkgDir, 'bin', 'core.min.js'));
-  // The pty helper without its comment lines (it has no multi-line strings, so no line inside one is lost).
-  fs.writeFileSync(path.join(pkgDir, 'bin', 'pty-helper.py'), fs.readFileSync(path.join(ROOT, 'src', 'pty-helper.py'), 'utf8').split('\n').filter((l) => !/^\s*#/.test(l)).join('\n'));
+  // The pty helper without its comment and blank lines, each 4 spaces of indent as 1 (it has no multi-line strings, so
+  // no line inside one is lost, and it indents by 4 throughout).
+  fs.writeFileSync(path.join(pkgDir, 'bin', 'pty-helper.py'), fs.readFileSync(path.join(ROOT, 'src', 'pty-helper.py'), 'utf8').split('\n')
+    .filter((l) => l.trim() && !/^\s*#/.test(l)).map((l) => l.replace(/^(?: {4})+/, (m) => ' '.repeat(m.length / 4))).join('\n') + '\n');
   fs.writeFileSync(path.join(pkgDir, 'README.md'), README(src.version));
   fs.copyFileSync(path.join(ROOT, 'LICENSE'), path.join(pkgDir, 'LICENSE'));
   const pkg = { name: src.name, version: src.version, description: src.description, license: 'SEE LICENSE IN LICENSE', private: true, type: 'module', engines: src.engines, bin: src.bin, files: ['bin/', 'README.md', 'LICENSE'] };

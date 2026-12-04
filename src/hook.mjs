@@ -22,6 +22,8 @@ import { sessionNow } from './session.mjs';
 import { sessionNote } from './notes.mjs';
 import { core } from './core-box.mjs';
 import { configDir } from './device.mjs';
+import { paused, excluded, exclusions } from './off.mjs';
+import { UNREACHABLE } from './engine.mjs';
 import { RUN_ENV, NOTE_ENV, WRAP_ENV, WAIT, readRun, isStopped, stopSaving, hashOf, requestSave, verdictOf, withdraw, takeNote, noteSave } from './pace.mjs';
 
 const MIN_PROMPT = 12;
@@ -90,6 +92,8 @@ export async function runHook({ input, engine, write, note = noteRecall, env = p
   try { hook = JSON.parse(input || '{}'); } catch { return false; }
   const prompt = String(hook?.prompt ?? '');
   if (prompt.trim().length < MIN_PROMPT || prompt.trim().startsWith('/')) return false; // slash commands are not questions
+  // Paused, or a project excluded (off.mjs): plain Claude Code, nothing asked, nothing added.
+  if (paused(env) || excluded(hook.cwd, exclusions(env))) return false;
   const planLine = () => { write(JSON.stringify({ systemMessage: PLAN_LINE }) + '\n'); return false; };
   if (planOff(configDir(env))) return planLine();
   if (removedNow(configDir(env))) return false; // a removed computer recalls nothing, and says so only in the tool
@@ -99,12 +103,16 @@ export async function runHook({ input, engine, write, note = noteRecall, env = p
     if (env[NOTE_ENV]) return false; // the next session's first message: its note already has the recall hits
     side = null;
   }
+  // Samlify could not be reached a moment ago: no save decision for 5 minutes, so no prompt waits for the timeout.
+  const offline = path.join(configDir(env), 'offline');
+  try { if (side && Date.now() - fs.statSync(offline).mtimeMs < 300_000) side = null; } catch { /* reached last time */ }
   // The numbers go to Samlify while the library is searched here.
   const asked = side ? saveAnswer(engine, side.session).then((order) => ({ order }), (err) => ({ err })) : null;
   let passages = [];
   try { passages = search(prompt.slice(0, MAX_QUERY)); } catch { passages = []; }
   const answer = asked ? await asked : null;
   if (answer?.err?.publicMessage === PLAN_LINE) return planLine();
+  try { if (answer?.err?.publicMessage === UNREACHABLE) fs.writeFileSync(offline, '', { mode: 0o600 }); else if (answer) fs.rmSync(offline, { force: true }); } catch { /* asked again next time */ }
   const order = side && saveOrder(answer?.order);
   if (order) {
     // The server asked to save before the next session had its own turns: two in a row, so saving stops here.
@@ -156,11 +164,12 @@ export function meterLine(env = process.env, now = new Date()) {
 export function runStart({ input, write, env = process.env, ledger = noteSave }) {
   let hook;
   try { hook = JSON.parse(input || '{}'); } catch { return false; }
-  if (hook?.source === 'startup' && !env[NOTE_ENV] && takeWelcome(env)) {
+  const off = paused(env) || excluded(hook?.cwd, exclusions(env));
+  if (hook?.source === 'startup' && !env[NOTE_ENV] && !off && takeWelcome(env)) {
     write(JSON.stringify({ systemMessage: WELCOME_LINE }) + '\n');
     return true;
   }
-  if (hook?.source === 'startup' && !env[NOTE_ENV]) {
+  if (hook?.source === 'startup' && !env[NOTE_ENV] && !off) {
     const line = meterLine(env);
     if (line) { write(JSON.stringify({ systemMessage: line }) + '\n'); return true; }
   }

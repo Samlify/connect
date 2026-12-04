@@ -16,7 +16,11 @@
 //                                   session after a save, the library update (src/library.mjs)
 //   ping                            what start runs in the background: the active ping (src/usage.mjs) and the plan
 //                                   check (src/usage.mjs noteAccess)
-//   check-claude                    what `samlify` runs in the background: the Claude Code update check
+//   check-claude                    what `samlify` and the editor run in the background: the Claude Code update check
+//   pause | resume                  Samlify off everywhere until resume: plain Claude Code (src/off.mjs)
+//   exclude | include [<folder>]    Samlify off, or on again, for one project and the folders under it; exclusions lists
+//                                   them. The library on this computer is built again without it.
+//   status --json                   one JSON object for a program to read: numbers and states, no text of any chat
 //   update-check | contract         the background update of the installed copy (src/update.mjs), and what a copy says
 //                                   it is (version and contract) before an update applies it
 //   status-line                     Claude Code's status line: keeps the plan's limit numbers, then runs the person's own
@@ -33,12 +37,14 @@ import { fileURLToPath } from 'node:url';
 import { configDir, createDevice, loadDevice, saveDevice, signHeaders } from '../src/device.mjs';
 import { assertSecureAddress, createEngine, DEFAULT_ENGINE } from '../src/engine.mjs';
 import { serveStdio } from '../src/mcp.mjs';
-import { buildTools, PublicError, PLAN_LINE, REMOVED_LINE } from '../src/tools.mjs';
+import { buildTools, PublicError, PLAN_LINE, REMOVED_LINE, OFF_LINE } from '../src/tools.mjs';
 import { runHook, runStart, markWelcome } from '../src/hook.mjs';
 import { RUN_ENV } from '../src/pace.mjs';
 import { updateLibrary, searchLibrary, forgetLibrary } from '../src/library.mjs';
 import { meterOf } from '../src/saving.mjs';
-import { runCheck, guardLines } from '../src/guard.mjs';
+import { runCheck, guardLines, checkDue, claudeVersion, checkOf } from '../src/guard.mjs';
+import { paused, setPaused, exclusions, excluded, setExcluded } from '../src/off.mjs';
+import { readSaves } from '../src/pace.mjs';
 import { addHooks, removeHooks, claudeCodeMcpArgs, claudeCodeMcpRemoveArgs, rcFiles, addAlias, removeAlias, addStatusLine, removeStatusLine } from '../src/install.mjs';
 import { runWrapped } from '../src/wrap.mjs';
 import { runStream } from '../src/stream.mjs';
@@ -259,6 +265,19 @@ function setupEditors(binDir) {
   } catch { /* the terminal works as before; the editors stay plain Claude Code */ }
 }
 
+// One library writer at a time (sync.lock), or two would read the same turns and write the library over each other. A
+// lock older than 10 minutes is stale. Waits up to `waitMs` for it; false when it did not get it.
+async function withLock(fn, waitMs = 0) {
+  const lock = path.join(configDir(), 'sync.lock');
+  for (let i = 0; ; i++) {
+    try { fs.mkdirSync(lock); break; } catch (err) {
+      if (err?.code !== 'EEXIST' || i > 2 + waitMs / 500) return false;
+      try { if (Date.now() - fs.statSync(lock).mtimeMs > 600_000) fs.rmSync(lock, { recursive: true, force: true }); else if (i * 500 < waitMs) await new Promise((r) => setTimeout(r, 500)); else return false; } catch { /* gone meanwhile */ }
+    }
+  }
+  try { await fn(); return true; } finally { fs.rmSync(lock, { recursive: true, force: true }); }
+}
+
 async function main() {
   // First and lightest: Claude Code waits for the status line on every redraw.
   if (cmd === STATUS_VERB) {
@@ -277,6 +296,7 @@ async function main() {
       if (engine.error) throw engine.error;
       if (planOff()) throw new PublicError(PLAN_LINE);
       if (removedNow()) throw new PublicError(REMOVED_LINE);
+      if (paused() || excluded(process.cwd(), exclusions())) throw new PublicError(OFF_LINE);
     };
     serveStdio({ name: 'samlify', version: VERSION, tools: buildTools({ ready, search: (q) => searchLibrary(q) }) });
     return;
@@ -321,16 +341,15 @@ async function main() {
     if (!process.stdin.isTTY) await readStdin().catch(() => '');
     // A session ended by a save: its sync waits for the next session end, so the next one starts at once.
     if (process.env[RUN_ENV] && fs.existsSync(path.join(process.env[RUN_ENV], 'saving'))) return;
-    const engine = engineOrNull(15000);
+    // As Claude Code's SessionEnd hook, which holds the exit for it: a short timeout for the reports, and none at all
+    // while Samlify could not be reached a moment ago (src/hook.mjs); they go with a later sync.
+    const all = rest.includes('--all');
+    const engine = engineOrNull(all ? 15000 : 3000);
     if (engine.error) return;
-    // One writer at a time, or two would read the same turns and write the library over each other. A lock older than
-    // 10 minutes is stale.
-    const lock = path.join(configDir(), 'sync.lock');
+    let offline = false;
+    try { offline = !all && Date.now() - fs.statSync(path.join(configDir(), 'offline')).mtimeMs < 300_000; } catch { /* reached last time */ }
     const pending = path.join(configDir(), 'sync.pending');
-    try { fs.mkdirSync(lock); } catch {
-      try { if (Date.now() - fs.statSync(lock).mtimeMs < 600_000) return; fs.rmSync(lock, { recursive: true, force: true }); fs.mkdirSync(lock); } catch { return; }
-    }
-    try {
+    await withLock(async () => {
       // The library on this computer takes in what is new (src/library.mjs). Nothing of it is sent. A keychain that did
       // not answer leaves it for the next session start.
       let r = null;
@@ -338,19 +357,19 @@ async function main() {
       try { if (r && !r.skipped) fs.rmSync(pending, { force: true }); else fs.writeFileSync(pending, String(Date.now()), { mode: 0o600 }); } catch { /* tried again at the next start */ }
       // The saving number for the line at session start, worked out here so no session waits for it.
       let week = null;
-      if (rest.includes('--all')) {
+      if (all) {
         try {
           const m = meterOf();
           week = m;
-          fs.writeFileSync(path.join(configDir(), 'meter.json'), JSON.stringify({ times: Number.isFinite(m.times) ? m.times : 0, measured: m.measured ?? 0, at: Date.now() }), { mode: 0o600 });
+          fs.writeFileSync(path.join(configDir(), 'meter.json'), JSON.stringify({ times: Number.isFinite(m.times) ? m.times : 0, measured: m.measured ?? 0, used: m.used ?? 0, without: m.would ?? 0, at: Date.now() }), { mode: 0o600 });
         } catch {
           // Counted as nothing for 6 hours, so starts do not keep spawning a count that fails.
           try { fs.writeFileSync(path.join(configDir(), 'meter.json'), JSON.stringify({ times: 0, measured: 0, at: Date.now() }), { mode: 0o600 }); } catch { /* next start */ }
         }
       }
       // The setup event when one waits, and the saving numbers at most every 6 hours (src/usage.mjs). Never throws.
-      await sendUsage({ engine, client: VERSION, week });
-    } finally { fs.rmSync(lock, { recursive: true, force: true }); }
+      if (!offline) await sendUsage({ engine, client: VERSION, week });
+    });
     return;
   }
   if (cmd === 'setup') {
@@ -433,12 +452,58 @@ async function main() {
     for (const line of sentLines(readSent(), { all: rest.includes('--all') })) console.log(line);
     return;
   }
+  if (cmd === 'status' && rest.includes('--json')) {
+    // For a program (the menu bar): states and numbers only. The saving numbers are the last sync's (meter.json).
+    let m = null, last = null;
+    try { m = JSON.parse(fs.readFileSync(path.join(configDir(), 'meter.json'), 'utf8')); } catch { /* no sync yet */ }
+    const n = (v) => (Number.isFinite(v) ? v : null);
+    try { last = Math.max(...readSaves(configDir(), 0).map((r) => r.at).filter(Number.isFinite)); } catch { /* none */ }
+    const v = claudeVersion(CLAUDE), ex = exclusions();
+    console.log(JSON.stringify({
+      version: VERSION, connected: !!loadDevice()?.token, paused: paused(),
+      claude: { version: v, check: v ? checkOf(v) : null }, exclusions: ex.broken ? null : ex.paths.length,
+      saving: m && { used: n(m.used), without: n(m.without), times: n(m.times), measured: n(m.measured), at: n(m.at) },
+      lastSave: Number.isFinite(last) ? new Date(last).toISOString() : null,
+    }));
+    return;
+  }
   if (cmd === 'status') {
     console.log(NOTICE);
     const d = loadDevice();
     if (d?.token) say(`Kopplad till ${d.engine}.`, `Connected to ${d.engine}.`);
     else say('Inte kopplad: samlify.com/account/connect', 'Not connected: samlify.com/account/connect');
     for (const line of [...statusLines({ version: VERSION, bin: BIN }), ...guardLines({ bin: CLAUDE })]) console.log(line);
+    if (paused()) say('Pausad: Claude Code körs utan Samlify tills samlify-connect resume.', 'Paused: Claude Code runs without Samlify until samlify-connect resume.');
+    const ex = exclusions();
+    if (ex.broken || ex.paths.length) say(`Av i ${ex.broken ? 'alla' : ex.paths.length} projekt: samlify-connect exclusions`, `Off in ${ex.broken ? 'all' : ex.paths.length} project(s): samlify-connect exclusions`);
+    return;
+  }
+  if (cmd === 'pause' || cmd === 'resume') {
+    setPaused(cmd === 'pause');
+    if (cmd === 'pause') say('Pausad: Claude Code körs utan Samlify. Slå på igen: samlify-connect resume', 'Paused: Claude Code runs without Samlify. On again: samlify-connect resume');
+    else say('Samlify är på igen.', 'Samlify is on again.');
+    return;
+  }
+  if (cmd === 'exclusions') {
+    const ex = exclusions();
+    if (ex.broken) { sayErr('Listan gick inte att läsa, så Samlify är av överallt tills den är lagad.', 'The list could not be read, so Samlify is off everywhere until it is fixed.'); process.exitCode = 1; return; }
+    if (!ex.paths.length) say('Inget projekt är undantaget.', 'No project is excluded.');
+    for (const p of ex.paths) console.log(p);
+    return;
+  }
+  if (cmd === 'exclude' || cmd === 'include') {
+    const on = cmd === 'exclude', folder = path.resolve(rest[0] ?? '.');
+    try { setExcluded(folder, on); } catch {
+      sayErr('Listan gick inte att ändra. Försök igen.', 'The list could not be changed. Try again.');
+      process.exit(1);
+    }
+    // The library is built again under the new list now, under the sync's lock (a sync running meanwhile does not
+    // write; library.mjs). Until it is, the old library is not searched at all.
+    let built = false;
+    await withLock(() => { try { built = !updateLibrary().skipped; } catch { /* built = false */ } }, 30_000);
+    if (!built) try { fs.writeFileSync(path.join(configDir(), 'sync.pending'), String(Date.now()), { mode: 0o600 }); } catch { /* the next sync builds it */ }
+    if (on) say(`Samlify är av i ${folder}.${built ? ' Dess chattar är borta ur biblioteket på den här datorn.' : ''}`, `Samlify is off in ${folder}.${built ? ' Its chats are out of the library on this computer.' : ''}`);
+    else say(`Samlify är på i ${folder} igen.`, `Samlify is on in ${folder} again.`);
     return;
   }
   if (cmd === 'forget') {
@@ -469,8 +534,18 @@ async function main() {
     return;
   }
   if (cmd === '--version') return console.log(VERSION);
-  console.error('Commands: setup, saving, sent, status, forget, uninstall, mcp, hook, start, sync, check-claude');
+  console.error('Commands: setup, saving, sent, status, pause, resume, exclude, include, exclusions, forget, uninstall');
   process.exit(2);
+}
+
+// The Claude Code check (src/guard.mjs) of `bin`, in the background and only when due: claude never waits for it.
+function checkInBackground(bin) {
+  try {
+    if (!checkDue({ bin })) return;
+    const check = spawn(process.execPath, [BIN, 'check-claude'], { detached: true, stdio: 'ignore', env: { ...process.env, SAMLIFY_CLAUDE_BIN: bin } });
+    check.on('error', () => {});
+    check.unref();
+  } catch { /* no check this start: saves on an unchecked version use the note */ }
 }
 
 // `samlify`: your own claude in this terminal, every argument passed through; without a connected computer plain claude.
@@ -479,11 +554,7 @@ async function wrapMain() {
   // Do not set process.title: on macOS it made the terminal title show the environment after "samlify" (seen 2 Dec
   // 2026, "samlify TMPDIR=..."), and the environment can hold keys.
   // The Claude Code check (src/guard.mjs) and the update check run on their own in the background: claude starts at once.
-  try {
-    const check = spawn(process.execPath, [BIN, 'check-claude'], { detached: true, stdio: 'ignore' });
-    check.on('error', () => {});
-    check.unref();
-  } catch { /* no check this start: saves on an unchecked version use the note */ }
+  checkInBackground(CLAUDE);
   kick({ bin: BIN });
   let dir = null;
   try { dir = newRun(); } catch { dir = null; } // no folder for this run: plain claude, no save
@@ -502,11 +573,7 @@ async function extMain() {
   const [bin, ...args] = process.argv.slice(2);
   if (!bin) process.exit(127);
   let dir = null;
-  try {
-    const check = spawn(process.execPath, [BIN, 'check-claude'], { detached: true, stdio: 'ignore', env: { ...process.env, SAMLIFY_CLAUDE_BIN: bin } });
-    check.on('error', () => {});
-    check.unref();
-  } catch { /* no check this start: saves on an unchecked version use the note */ }
+  checkInBackground(bin);
   try { kick({ bin: BIN }); } catch { /* no update check this start */ }
   try { dir = newRun(); } catch { dir = null; } // no folder for this run: no save
   let done;

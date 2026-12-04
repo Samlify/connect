@@ -34,8 +34,48 @@ export function readCheck(dir = configDir()) {
   try {
     const j = JSON.parse(fs.readFileSync(fileOf(dir), 'utf8'));
     const failed = j.failed && typeof j.failed === 'object' && !Array.isArray(j.failed) ? j.failed : {};
-    return { passed: Array.isArray(j.passed) ? j.passed.filter((v) => typeof v === 'string') : [], failed, last: j.last ?? null };
-  } catch { return { passed: [], failed: {}, last: null }; }
+    const bins = j.bins && typeof j.bins === 'object' && !Array.isArray(j.bins) ? j.bins : {};
+    return { passed: Array.isArray(j.passed) ? j.passed.filter((v) => typeof v === 'string') : [], failed, last: j.last ?? null, bins };
+  } catch { return { passed: [], failed: {}, last: null, bins: {} }; }
+}
+
+// Where `bin` is: an absolute path as it is, a bare name looked up on PATH; null when not found.
+export function binPath(bin, env = process.env) {
+  if (typeof bin !== 'string' || !bin) return null;
+  if (bin.includes('/')) return path.resolve(bin);
+  for (const d of String(env.PATH ?? '').split(path.delimiter)) {
+    try { if (d && fs.statSync(path.join(d, bin)).isFile()) return path.join(d, bin); } catch { /* not here */ }
+  }
+  return null;
+}
+const stampOf = (f) => { try { const s = fs.statSync(f); return `${s.size}:${Math.round(s.mtimeMs)}`; } catch { return null; } };
+
+// Whether a start should run the check in the background (the terminal command and the editor both ask, 4 December
+// 2026): no only when this very file was seen before, unchanged since, as a version already passed or failed less than
+// a day ago. So the check runs once per Claude Code version, and an unchanged one costs a start no process at all.
+export function checkDue({ bin = 'claude', env = process.env, dir = configDir(env) } = {}) {
+  const f = binPath(bin, env), c = readCheck(dir), seen = f && c.bins[f];
+  if (!seen || seen.stamp !== stampOf(f)) return true;
+  return !(checkOf(seen.version, dir) === 'good' || Date.now() - (c.failed[seen.version]?.at ?? 0) < RETRY_MS);
+}
+
+function writeCheck(dir, c) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmp = `${fileOf(dir)}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(c), { mode: 0o600 });
+  fs.renameSync(tmp, fileOf(dir));
+}
+
+// Remembers which version a file was, so the next start need not ask it (at most 20 files).
+function noteBin(dir, bin, env, version) {
+  const f = binPath(bin, env), stamp = f && stampOf(f);
+  if (!stamp) return;
+  const c = readCheck(dir);
+  if (c.bins[f]?.stamp === stamp && c.bins[f]?.version === version) return;
+  const { [f]: _old, ...rest } = c.bins;
+  void _old;
+  c.bins = Object.fromEntries([...Object.entries(rest), [f, { stamp, version }]].slice(-20));
+  try { writeCheck(dir, c); } catch { /* asked again next start */ }
 }
 
 // 'good' | 'failed' | 'unchecked': only 'good' may continue the conversation at a save.
@@ -51,9 +91,7 @@ function remember(dir, version, r) {
   const c = readCheck(dir);
   if (r.ok) { c.passed = [...new Set([...c.passed, version])].slice(-20); delete c.failed[version]; } else c.failed[version] = { at: Date.now(), why: r.why };
   c.last = { version, ok: r.ok, ms: r.ms, at: Date.now() };
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(fileOf(dir) + '.tmp', JSON.stringify(c), { mode: 0o600 });
-  fs.renameSync(fileOf(dir) + '.tmp', fileOf(dir));
+  writeCheck(dir, c);
 }
 
 // The stand-in Messages API: answers every request "OK" (streamed when asked) and keeps what it was sent.
@@ -139,11 +177,12 @@ export async function probe({ bin = 'claude', env = process.env, limitMs = LIMIT
   }
 }
 
-// What `samlify` runs in the background at each start: checks the installed version unless it is known, passed, or
+// What `samlify` and the editor run in the background at a start (checkDue): checks the installed version unless it is known, passed, or
 // failed less than a day ago, or a check is running. Returns { version, state, ms, why }.
 export async function runCheck({ bin = 'claude', env = process.env, dir = configDir(env) } = {}) {
   const version = claudeVersion(bin, env);
   if (!version) return { version: null, state: 'unchecked' };
+  noteBin(dir, bin, env, version);
   const state = checkOf(version, dir);
   const failed = readCheck(dir).failed[version];
   if (state === 'good' || (failed && Date.now() - failed.at < RETRY_MS)) return { version, state };

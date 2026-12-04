@@ -1,5 +1,5 @@
 /*! Samlify Connect. Copyright (c) 2026 Samlify. All rights reserved. Proprietary, licensed only for use with a Samlify subscription. */
-// VS Code and Cursor: the Claude Code extension starts its claude through the program its setting
+// VS Code, Cursor and other VS Code builds: the Claude Code extension starts its claude through the program its setting
 // claudeCode.claudeProcessWrapper names, as `<program> <its claude> <arguments>` (extension 2.1.334). Setup points that
 // setting to a small launcher in Samlify's folder, which runs the editor front part (stream.mjs); uninstall takes the
 // setting out again when it still points to Samlify. Nothing else in the editor's settings is touched: the file is
@@ -22,13 +22,28 @@ export const LAUNCHER = 'samlify-ext';
 const MARK = '# Samlify Connect: Claude Code in VS Code and Cursor';
 
 // The user settings files of VS Code, VS Code Insiders, Cursor and Samlify's own VS Code build (Arbetsyta, the same
-// layout) on this computer (only those that exist).
+// layout) on this computer (only those that exist), then those of any other VS Code build (VSCodium, Windsurf,
+// Antigravity and the like, 4 December 2026) that has the Claude Code extension: its extensions folder holds
+// anthropic.claude-code, it has run there, or its settings already name claudeCode.
 export const EDITOR_APPS = Object.freeze(['Code', 'Code - Insiders', 'Cursor', 'SamlifyArbetsytaIDE']);
+const DATA = { VSCodium: '.vscode-oss' };
+const isFile = (f) => { try { return fs.statSync(f).isFile(); } catch { return false; } };
+function hasClaudeCode(base, app, home) {
+  const user = path.join(base, app, 'User');
+  try { if (/"claudeCode\./.test(fs.readFileSync(path.join(user, 'settings.json'), 'utf8'))) return true; } catch { return false; }
+  if (fs.existsSync(path.join(user, 'globalStorage', 'anthropic.claude-code'))) return true;
+  const low = app.toLowerCase();
+  return [path.join(base, app), ...[DATA[app], `.${low.replace(/ /g, '-')}`, `.${low.replace(/ /g, '')}`].filter(Boolean).map((d) => path.join(home, d))]
+    .some((d) => { try { return fs.readdirSync(path.join(d, 'extensions')).some((n) => n.startsWith('anthropic.claude-code-')); } catch { return false; } });
+}
 export function editorSettingsFiles(env = process.env, platform = process.platform) {
   const home = env.HOME || os.homedir();
   const base = platform === 'darwin' ? path.join(home, 'Library', 'Application Support') : platform === 'linux' ? (env.XDG_CONFIG_HOME || path.join(home, '.config')) : null;
   if (!base) return [];
-  return EDITOR_APPS.map((app) => path.join(base, app, 'User', 'settings.json')).filter((f) => { try { return fs.statSync(f).isFile(); } catch { return false; } });
+  const file = (app) => path.join(base, app, 'User', 'settings.json');
+  let others = [];
+  try { others = fs.readdirSync(base).filter((a) => !EDITOR_APPS.includes(a)).sort(); } catch { /* none */ }
+  return [...EDITOR_APPS.filter((a) => isFile(file(a))), ...others.filter((a) => isFile(file(a)) && hasClaudeCode(base, a, home))].map(file);
 }
 
 export const launcherPath = (dir = configDir()) => path.join(dir, LAUNCHER);

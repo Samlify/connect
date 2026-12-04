@@ -15,6 +15,7 @@ class PublicError extends Error {
 // Swedish first and English beside it.
 export const PLAN_LINE = 'Din Samlify-plan är inte aktiv / Your Samlify plan is not active: samlify.com/konto';
 export const NOTHING = 'Nothing in your Samlify history answers this.';
+export const OFF_LINE = 'Samlify is off here (paused, or this project is excluded).';
 export const REMOVED_LINE = 'Den här datorn är borttagen från ditt konto / This computer was removed from your account: samlify.com/account/connect';
 
 function needText(value, field, max) {

@@ -33,7 +33,7 @@ npx -y -p https://samlify.com/connect/samlify-connect.tgz samlify-connect setup
 
 Your browser opens, you sign in at samlify.com and press one button. Claude Code opens when it is done.
 
-- Works with Claude Code in the terminal, in VS Code and in Cursor.
+- Works with Claude Code in the terminal, in VS Code, in Cursor and in other editors built on VS Code (Windsurf, VSCodium, Antigravity and the like) that have the Claude Code extension.
 - Needs Node 22 or newer, Claude Code, and a Samlify subscription (7 days free).
 - Undo: `samlify-connect uninstall` takes it all out of Claude Code again.
 
@@ -163,9 +163,18 @@ Node 22 or newer. Python 3 for the terminal tests. No account needed; the tests 
 | `setup` | Connect this computer and add Samlify to Claude Code. |
 | `saving` | This week's numbers, counted on this computer. |
 | `sent` | Every request sent to Samlify (`--all` for the whole log). |
-| `status` | Whether this computer is connected, and the version. |
+| `status` | Whether this computer is connected, the version, and whether Samlify is paused or off in any project. `status --json` gives the same as one line of JSON for a program to read: states and numbers only, never text from a chat. |
+| `pause` | Turn Samlify off everywhere: Claude Code runs as if Samlify were not there, until `resume`. |
+| `resume` | Turn Samlify on again. |
+| `exclude <folder>` | Turn Samlify off for one project and every folder under it (the current folder if you give none). Its chats are taken out of the library on this computer, never go in again, and are never searched. Claude Code runs there as if Samlify were not there. |
+| `include <folder>` | Turn Samlify on again for that project. Its chats go back into the library. |
+| `exclusions` | The projects Samlify is off in. |
 | `forget` | Delete the library on this computer. |
 | `uninstall` | Take Samlify out of Claude Code and delete the library. Your own status line comes back as it was. |
+
+## When samlify.com cannot be reached
+
+Your work goes on. Claude Code runs as usual, without the saving, and the history search still works, because the library is on your computer. Nothing waits more than a few seconds: after one request that gets no answer, Samlify stops asking for five minutes. Nothing is printed about it. The numbers in the background are sent later.
 
 ## What it never does
 

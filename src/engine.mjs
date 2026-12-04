@@ -9,6 +9,7 @@ import { USER_AGENT } from './notice.mjs';
 import { noteSent } from './sent.mjs';
 
 export const DEFAULT_ENGINE = 'https://samlify.com';
+export const UNREACHABLE = 'Samlify could not be reached. Do the task without it.';
 
 const MAX_ANSWER_BYTES = 256 * 1024;
 
@@ -45,7 +46,7 @@ export function createEngine({ device, baseUrl, timeoutMs = 8000, fetchImpl = gl
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch {
-      throw new PublicError('Samlify could not be reached. Do the task without it.');
+      throw new PublicError(UNREACHABLE);
     }
     if (res.status === 402) { onAccess('plan'); throw new PublicError(PLAN_LINE); }
     if (res.status === 401) {

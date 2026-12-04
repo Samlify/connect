@@ -250,3 +250,33 @@ test('the editors setup looks for: VS Code, Insiders, Cursor and Samlify\'s own 
   }
   assert.deepEqual(editorSettingsFiles({ HOME: home }, 'win32'), []);
 });
+
+test('other VS Code builds are found when they have the Claude Code extension or its settings, on macOS and Linux; others are left alone', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'samlify-forks-'));
+  const settings = (base, app, text = '{}') => { fs.mkdirSync(path.join(base, app, 'User'), { recursive: true }); fs.writeFileSync(path.join(base, app, 'User', 'settings.json'), text); return path.join(base, app, 'User', 'settings.json'); };
+  const ext = (dir) => fs.mkdirSync(path.join(dir, 'extensions', 'anthropic.claude-code-2.1.300-darwin-arm64'), { recursive: true });
+  ext(path.join(home, '.windsurf'));
+  for (const [platform, base] of [['darwin', path.join(home, 'Library', 'Application Support')], ['linux', path.join(home, '.config')]]) {
+    const code = settings(base, 'Code');
+    const windsurf = settings(base, 'Windsurf'); // extension in ~/.windsurf/extensions
+    const anti = settings(base, 'Antigravity', '{\n  // mine\n  "claudeCode.preferredLocation": "panel"\n}\n'); // its settings name claudeCode
+    const own = settings(base, 'My Editor'); // extension in the app's own folder
+    ext(path.join(base, 'My Editor'));
+    const ran = settings(base, 'Trae'); // the extension has run there
+    fs.mkdirSync(path.join(base, 'Trae', 'User', 'globalStorage', 'anthropic.claude-code'), { recursive: true });
+    settings(base, 'Notes App'); // a VS Code layout without Claude Code: left alone
+    settings(base, 'Other', '{"editor.fontSize": 13}');
+    fs.mkdirSync(path.join(base, 'Kiro', 'User'), { recursive: true }); // no settings file: nothing to edit
+    assert.deepEqual(editorSettingsFiles({ HOME: home }, platform), [code, anti, own, ran, windsurf]);
+  }
+  // The same safe edit as for VS Code: setup adds the launcher, every comment stays, uninstall takes out only ours.
+  const base = path.join(home, 'Library', 'Application Support');
+  const anti = path.join(base, 'Antigravity', 'User', 'settings.json');
+  const before = fs.readFileSync(anti, 'utf8');
+  const launcher = path.join(home, 'connect', 'samlify-ext');
+  const set = addEditors({ files: editorSettingsFiles({ HOME: home }, 'darwin'), launcher });
+  assert.ok(set.every((s) => s.result === 'set'), JSON.stringify(set));
+  assert.match(fs.readFileSync(anti, 'utf8'), /\/\/ mine[\s\S]*"claudeCode\.claudeProcessWrapper": /);
+  removeEditors({ files: editorSettingsFiles({ HOME: home }, 'darwin'), dir: path.join(home, 'connect') });
+  assert.equal(fs.readFileSync(anti, 'utf8'), before);
+});

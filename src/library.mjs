@@ -18,6 +18,7 @@ import zlib from 'node:zlib';
 import { spawnSync } from 'node:child_process';
 import { configDir } from './device.mjs';
 import { turnsSince, localDay } from './history.mjs';
+import { exclusions, exKey } from './off.mjs';
 
 // keep: the newest passages kept; rounds x perRound: the most one update reads; answers: passages a question gets.
 export const LIB = Object.freeze({ keep: 20000, rounds: 200, perRound: 2000, answers: 3, words: 12, window: 700, floor: 0.34 });
@@ -142,15 +143,20 @@ export function updateLibrary({ env = process.env, dir = configDir(env), now = D
   if (k.error || k.missing) return { skipped: 'keychain' };
   const key = k.key ?? null;
   const file = libraryFile(dir);
-  const got = open(file, key);
+  const ex = exclusions(env);
+  if (ex.broken) return { skipped: 'exclusions' };
+  let got = open(file, key);
+  // Built under another list of excluded projects (off.mjs): started again, so nothing of one now out stays in.
+  if (got && (got.lib.ex ?? '') !== exKey(ex)) got = { lib: empty(), fresh: true };
   // A library that cannot be opened (its key is gone, or the file is damaged) is started again from the session files.
   const lib = got?.lib ?? empty();
+  lib.ex = exKey(ex);
   const seen = new Set(lib.items.map((it) => it[3]));
   const had = lib.items.length;
   let added = 0;
   for (let round = 0; round < LIB.rounds; round++) {
     const before = JSON.stringify(lib.offsets);
-    const { items, offsets } = turnsSince(lib.offsets, { env, now, limit: LIB.perRound });
+    const { items, offsets } = turnsSince(lib.offsets, { env, now, limit: LIB.perRound, ex });
     for (const it of items) {
       const sig = sigOf(it.at, it.source, it.text);
       if (seen.has(sig)) continue;
@@ -172,6 +178,8 @@ export function updateLibrary({ env = process.env, dir = configDir(env), now = D
         for (const w of new Set(wordsOf(lib.items[i][2]))) (Object.hasOwn(lib.words, w) ? lib.words[w] : (lib.words[w] = [])).push(i);
       }
     }
+    // The list changed while this ran: nothing is written, and the next run starts again under the new list.
+    if (exKey(exclusions(env)) !== lib.ex) return { skipped: 'exclusions' };
     save(file, lib, key);
   }
   return { added, total: lib.items.length, sealed: !!key };
@@ -228,7 +236,8 @@ export function searchLibrary(query, { env = process.env, dir = configDir(env) }
   const k = keyOf({ env, create: false });
   if (k.error) return [];
   const got = open(libraryFile(dir), k.key ?? null);
-  return got ? findIn(got.lib, query) : [];
+  // A library built under another list of excluded projects is not searched until it is built again.
+  return got && (got.lib.ex ?? '') === exKey(exclusions(env)) ? findIn(got.lib, query) : [];
 }
 
 // Deletes the library on this computer (and a copy a stopped update left) and its key. true when both are gone.

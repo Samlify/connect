@@ -67,6 +67,7 @@ export async function startServer() {
     if (!key || !verify(key, req.headers, req.url, raw)) return send(401, { error: 'signature' });
     if (s.mode === 'plan') return send(402, { error: 'plan' });
     if (s.mode === 'revoked') return send(401, { error: 'revoked' });
+    if (s.mode === 'hang') return; // never answers: the client's timeout must end the wait
     if (s.mode === 'error') return send(500, { error: 'Traceback: internal ranking module failed at line 12' });
     if (req.url === '/account/api/connect/usage') { s.usage.push({ body, raw: raw.toString('utf8') }); return send(200, { kept: true }); }
     if (req.url === '/account/api/connect/history') { s.history.push(...body.items); return send(200, { stored: body.items.length }); }
@@ -81,7 +82,7 @@ export async function startServer() {
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   s.url = `http://127.0.0.1:${server.address().port}`;
-  s.close = () => new Promise((r) => server.close(r));
+  s.close = () => new Promise((r) => { server.closeAllConnections?.(); server.close(r); });
   return s;
 }
 
@@ -139,8 +140,8 @@ export function runBin(args, env, input = '') {
   });
 }
 
-export function mcpClient(env) {
-  const child = spawn(process.execPath, [BIN, 'mcp'], { env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
+export function mcpClient(env, cwd = undefined) {
+  const child = spawn(process.execPath, [BIN, 'mcp'], { cwd, env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
   let buf = '';
   let id = 0;
   const waiting = new Map();
