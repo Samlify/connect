@@ -49,6 +49,10 @@ test('setup: paired, MCP server and hooks added, the library built here and noth
   assert.ok(s.hooks.UserPromptSubmit[0].hooks[0].command.includes(`"${copy}" hook`));
   assert.ok(fs.readFileSync(log, 'utf8').includes(JSON.stringify(copy)));
   assert.ok(s.hooks.SessionEnd[0].hooks[0].command.endsWith(' sync'));
+  // The reader (src/reader.mjs): its own agent file, never a model in the settings.
+  const agent = path.join(env.CLAUDE_CONFIG_DIR, 'agents', 'samlify-reader.md');
+  assert.match(fs.readFileSync(agent, 'utf8'), /^model: haiku$/m);
+  assert.equal(s.model, undefined);
   assert.equal(srv.history.length, 0, 'no history was sent');
   assert.doesNotMatch(JSON.stringify(srv.calls), /staging|eu-north-1/);
   assert.equal(searchLibrary('staging database eu-north-1', { env, dir: env.SAMLIFY_CONNECT_HOME }).length, 1, 'the library on this computer has it');
@@ -59,6 +63,7 @@ test('setup: paired, MCP server and hooks added, the library built here and noth
   // One remove before setup's add (an older copy goes first, note N3) and one from uninstall.
   assert.equal(fs.readFileSync(log, 'utf8').match(/^mcp remove --scope user samlify$/gm).length, 2);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(env.CLAUDE_CONFIG_DIR, 'settings.json'), 'utf8')).hooks, {});
+  assert.ok(!fs.existsSync(agent), 'uninstall takes the reader out');
 });
 
 // Review round 0 of cloud/sec-connect-term, note N3: Claude Code answers "already exists" to a second add-json, so an

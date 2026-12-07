@@ -85,7 +85,12 @@ function runHooks(event, payload) {
     running.add(c);
     let out = '';
     c.stdout.on('data', (d) => { out += d; });
-    c.on('close', () => { running.delete(c); resolve(out); });
+    c.on('close', () => {
+      running.delete(c);
+      // STUB_SHOWN: the lines a hook shows the person (systemMessage), one per line, so a test can count them.
+      if (process.env.STUB_SHOWN) try { const m = JSON.parse(out)?.systemMessage; if (m) fs.appendFileSync(process.env.STUB_SHOWN, m + '\n'); } catch { /* not JSON */ }
+      resolve(out);
+    });
     c.stdin.end(input);
   })));
 }

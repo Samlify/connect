@@ -1,8 +1,8 @@
 /*! Samlify Connect. Copyright (c) 2026 Samlify. All rights reserved. Proprietary, licensed only for use with a Samlify subscription. */
 // Adds Samlify to Claude Code (Phase A, terminal first): the MCP server through Claude Code's own CLI
-// (`claude mcp add-json --scope user`), and three hooks in the user's ~/.claude/settings.json: recall before each prompt
-// (UserPromptSubmit), the note of the next session after a save (SessionStart) and the history sync when a session
-// ends (SessionEnd). Only when the person says yes: a shell alias so that `claude` opens through `samlify`. VS Code and Cursor run the same Claude
+// (`claude mcp add-json --scope user`), and four hooks in the user's ~/.claude/settings.json: recall before each prompt
+// (UserPromptSubmit), the note of the next session after a save and the reader's line (SessionStart), the history sync
+// when a session ends (SessionEnd) and the check before an edit (PreToolUse, reader.mjs). Only when the person says yes: a shell alias so that `claude` opens through `samlify`. VS Code and Cursor run the same Claude
 // Code (its extension reads the same user settings and MCP servers), so this one install covers them.
 //
 // One general verb per Claude Code setting (add a hook command under an event; remove ours again), so another tool
@@ -18,13 +18,14 @@ import { STATUS_VERB, isOurs, readSaved, savedFile } from './statusline.mjs';
 
 // UserPromptSubmit has room for recall (2.5 s) and, under the `samlify` command, a save (wrap.mjs, at most 4.5 s
 // more); SessionStart gives the next session after a save its note.
-export const HOOKS = Object.freeze({ UserPromptSubmit: { verb: 'hook', timeout: 12 }, SessionStart: { verb: 'start', timeout: 5 }, SessionEnd: { verb: 'sync', timeout: 30 } });
+// PreToolUse: the check before an edit in a session that used the reader (reader.mjs runGuard).
+export const HOOKS = Object.freeze({ UserPromptSubmit: { verb: 'hook', timeout: 12 }, SessionStart: { verb: 'start', timeout: 5 }, SessionEnd: { verb: 'sync', timeout: 30 }, PreToolUse: { verb: 'guard', timeout: 5, matcher: 'Edit|Write|MultiEdit' } });
 export const settingsFileOf = (env = process.env) => path.join(claudeHome(env), 'settings.json');
 
 // The command a hook or the MCP entry runs: this node and this package's entry point, as absolute paths.
 export const commandOf = (binPath, verb) => `"${process.execPath}" "${binPath}" ${verb}`;
 // A hook of Samlify Connect, of any version or folder: what install replaces and uninstall removes.
-const ours = (h) => typeof h?.command === 'string' && /samlify-connect\.mjs" (hook|sync|start)$/.test(h.command);
+const ours = (h) => typeof h?.command === 'string' && /samlify-connect\.mjs" (hook|sync|start|guard)$/.test(h.command);
 
 function readSettings(file) {
   if (!fs.existsSync(file)) return { settings: {} };
@@ -48,18 +49,22 @@ export function addHooks({ binPath, file = settingsFileOf() }) {
   // The line Claude Code shows while a hook runs: "Samlify" instead of its own wording (William, 3 Dec 2026, saw "prompt
   // search" in VS Code). Not in HOOKS, so the update contract stays the same.
   const entry = (h) => ({ type: 'command', command: commandOf(binPath, h.verb), timeout: h.timeout, statusMessage: 'Samlify' });
-  if (error) return { ok: false, file, message: `${file} is not plain JSON, so it was left as it is. Add this under "hooks":\n${JSON.stringify(Object.fromEntries(Object.entries(HOOKS).map(([ev, h]) => [ev, [{ hooks: [entry(h)] }]])), null, 2)}` };
+  const group = (h) => (h.matcher ? { matcher: h.matcher, hooks: [entry(h)] } : { hooks: [entry(h)] });
+  if (error) return { ok: false, file, message: `${file} is not plain JSON, so it was left as it is. Add this under "hooks":\n${JSON.stringify(Object.fromEntries(Object.entries(HOOKS).map(([ev, h]) => [ev, [group(h)]])), null, 2)}` };
   const before = JSON.stringify(settings.hooks ?? null);
   const hooks = withoutOurs(settings.hooks);
   let added = 0;
   for (const [ev, h] of Object.entries(HOOKS)) {
     const had = JSON.parse(before ?? 'null')?.[ev]?.some?.((g) => g?.hooks?.some?.((x) => x?.command === entry(h).command));
     if (!had) added++;
-    hooks[ev] = [...(Array.isArray(hooks[ev]) ? hooks[ev] : []), { hooks: [entry(h)] }];
+    hooks[ev] = [...(Array.isArray(hooks[ev]) ? hooks[ev] : []), group(h)];
   }
   if (JSON.stringify(hooks) !== before) writeSettings(file, { ...settings, hooks });
   return { ok: true, file, added };
 }
+
+// Whether any hook of ours is in the settings (setup ran and uninstall did not).
+export const hasHooks = (file = settingsFileOf()) => JSON.stringify(readSettings(file).settings?.hooks ?? null).includes('samlify-connect.mjs');
 
 // The hooks with every one of ours taken out, and a group left empty by that taken out too.
 function withoutOurs(all) {

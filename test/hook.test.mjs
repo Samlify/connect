@@ -61,3 +61,14 @@ test('a server that errs changes nothing outside the samlify command: recall is 
   assert.equal(r.status, 0);
   assert.match(JSON.parse(r.stdout).hookSpecificOutput.additionalContext, /eu-north-1/);
 });
+
+test('the recall before a prompt never quotes the session it is typed in', async () => {
+  const { writeSession } = await import('./helpers.mjs');
+  const { updateLibrary } = await import('../src/library.mjs');
+  const live = '7d1c0a52-0000-4000-8000-00000000live';
+  writeSession(home.env, { session: live, lines: [{ type: 'user', timestamp: new Date(Date.now() - 60_000).toISOString(), message: { role: 'user', content: 'The quokka migration script runs from the zanzibar bastion host.' } }] });
+  updateLibrary({ env: home.env, dir: home.env.SAMLIFY_CONNECT_HOME, now: Date.now() });
+  const q = 'Which host does the quokka migration script run from?';
+  assert.equal((await hook(q, live)).stdout, '', 'its own session: nothing');
+  assert.match(JSON.parse((await hook(q, 'another-session')).stdout).hookSpecificOutput.additionalContext, /zanzibar bastion/);
+});

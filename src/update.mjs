@@ -18,6 +18,7 @@ import zlib from 'node:zlib';
 import { spawn, spawnSync } from 'node:child_process';
 import { configDir } from './device.mjs';
 import { HOOKS } from './install.mjs';
+import { READER_TEXT } from './reader.mjs';
 import { DEFAULT_ENGINE, assertSecureAddress } from './engine.mjs';
 import { USER_AGENT } from './notice.mjs';
 import { noteSent } from './sent.mjs';
@@ -37,7 +38,7 @@ const logged = (fetchImpl, dir) => (url, opts) => { noteSent(url, null, dir); re
 const sha256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
 // What setup granted outside Samlify's folder. The status line and the editors' launcher came after 0.3.9 (2 Dec 2026): a
 // copy from before them does not update itself into needing them; the next setup adds them.
-export const contractOf = () => sha256(JSON.stringify({ hooks: HOOKS, mcp: 'mcp', entry: ENTRY, alias: 'bin/samlify.mjs', statusLine: 'status-line', editors: 'bin/samlify-ext.mjs', hosts: [DEFAULT_ENGINE, UPDATE_BASE] })).slice(0, 16);
+export const contractOf = () => sha256(JSON.stringify({ hooks: HOOKS, mcp: 'mcp', entry: ENTRY, alias: 'bin/samlify.mjs', statusLine: 'status-line', editors: 'bin/samlify-ext.mjs', agent: READER_TEXT, hosts: [DEFAULT_ENGINE, UPDATE_BASE] })).slice(0, 16);
 export const signedOf = (m) => Buffer.from(`samlify-connect-release-v1\n${m.version}\n${m.sha256}\n${m.contract}`, 'utf8');
 export const tgzUrl = (base, version) => `${base}/samlify-connect-${version}.tgz`;
 

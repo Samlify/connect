@@ -214,3 +214,40 @@ test('the editor\'s records count as the same settings: its Claude Code writes t
   fs.appendFileSync(file, [u('plan', 'A third message, in another mode.'), a].map((d) => JSON.stringify(d)).join('\n') + '\n');
   assert.equal(sessionNow(file).same, false);
 });
+
+test('a helper still running holds the save until its report is in: in a terminal Claude Code sends every helper to the background, also with run_in_background false (2.1.335, 6 Dec 2026); a resumed one, and one that cannot be named, hold it too', async () => {
+  const { sessionNow } = await import('../src/session.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'samlify-rec-'));
+  const file = path.join(dir, 'rec.jsonl');
+  const cache = path.join(dir, 'cache.json');
+  const add = (...ds) => fs.appendFileSync(file, ds.map((d) => JSON.stringify(d)).join('\n') + '\n');
+  const usage = { input_tokens: 10, cache_read_input_tokens: 100, cache_creation_input_tokens: 5, output_tokens: 3 };
+  const said = (content, stop = 'end_turn') => ({ type: 'assistant', requestedModel: 'stub-model', effort: 'medium', message: { model: 'stub-model', stop_reason: stop, content, usage } });
+  const call = (id, name, input) => said([{ type: 'tool_use', id, name, input }], 'tool_use');
+  const result = (id, r, is_error = false) => ({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'x', is_error }] }, toolUseResult: r });
+  const done = (id, status = 'completed') => ({ type: 'user', message: { role: 'user', content: `<task-notification>\n<task-id>${id}</task-id>\n<status>${status}</status>\n<summary>done</summary>\n</task-notification>` } });
+  const prompt = { type: 'user', permissionMode: 'default', message: { role: 'user', content: 'Build the shop.' } };
+  const end = said([{ type: 'text', text: 'Started.' }]);
+  const now = () => sessionNow(file, { cache });
+
+  add(prompt, call('t1', 'Agent', { prompt: 'step 1', run_in_background: false }), result('t1', { isAsync: true, status: 'async_launched', agentId: 'a1' }), end);
+  assert.equal(now().ended, true);
+  assert.equal(now().background, true, 'the turn ended while a1 runs');
+  add(done('a1'), end);
+  assert.equal(now().background, false, 'a1 reported back');
+
+  add(call('t2', 'SendMessage', { to: 'a1', message: 'step 2' }), result('t2', { success: true, message: 'Message queued for delivery to a1.', pin: { id: 'a1' } }), end);
+  assert.equal(now().background, true, 'a1 resumed');
+  add(done('a1', 'failed'), end);
+  assert.equal(now().background, false);
+
+  add(call('t3', 'Agent', { prompt: 'step 3' }), result('t3', { isAsync: false, status: 'completed', content: [] }), end);
+  assert.equal(now().background, false, 'a helper that ran inside the turn is done');
+  add(call('t4', 'Agent', { prompt: 'step 4' }), result('t4', 'refused', true), end);
+  assert.equal(now().background, false, 'a refused start started nothing');
+  assert.equal(sessionNow(file).background, false, 'the same without the cache');
+
+  add(call('t5', 'Agent', { prompt: 'step 5' }), result('t5', { isAsync: true, status: 'async_launched' }), end, done('a1'), end);
+  assert.equal(now().background, true, 'a start without a name holds for good');
+  assert.equal(sessionNow(file).background, true);
+});

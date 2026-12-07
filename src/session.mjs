@@ -17,7 +17,32 @@ export const textOf = (content) => (typeof content === 'string' ? content
 const TURN_OVER = new Set(['end_turn', 'stop_sequence']);
 const count = (n) => Number.isSafeInteger(n) && n >= 0;
 
-const fresh = () => ({ offset: 0, prompts: 0, first: null, base: null, size: null, ended: false, model: [null, null], effort: [null, null], perm: [null, null], mode: [null, null], background: false, bad: false });
+const fresh = () => ({ offset: 0, prompts: 0, first: null, base: null, size: null, ended: false, model: [null, null], effort: [null, null], perm: [null, null], mode: [null, null], background: false, helpers: {}, asked: {}, bad: false });
+
+// Helpers (Claude Code's Agent, Task and SendMessage) are tracked one by one: a helper started or resumed in the
+// background is running until its task notification says it ended. In a terminal Claude Code sends every helper to the
+// background, also when run_in_background is false (2.1.335, 6 Dec 2026), and a save while one is running loses its
+// report (shop-long run 709). A start whose helper cannot be named counts as background for good.
+const HELPER = new Set(['Agent', 'Task', 'SendMessage']);
+const TASK_DONE = /<status>\s*(completed|failed|killed|stopped|cancelled|canceled|error|timeout)\s*<\/status>/;
+
+function helperResult(s, d) {
+  const blocks = Array.isArray(d.message?.content) ? d.message.content : [];
+  for (const b of blocks) {
+    if (b?.type !== 'tool_result' || !s.asked[b.tool_use_id]) continue;
+    delete s.asked[b.tool_use_id];
+    const r = d.toolUseResult;
+    if (!r || typeof r !== 'object' || b.is_error) continue; // refused: nothing started
+    const id = r.isAsync === true ? r.agentId : r.success === true ? r.pin?.id : null;
+    if (r.isAsync === false && r.success !== true) continue; // ran inside the turn and is done
+    if (typeof id === 'string' && id) s.helpers[id] = true; else s.background = true;
+  }
+  const text = typeof d.message?.content === 'string' ? d.message.content : '';
+  if (text.startsWith('<task-notification>') && TASK_DONE.test(text)) {
+    const id = /<task-id>([^<]+)<\/task-id>/.exec(text)?.[1];
+    if (id) delete s.helpers[id];
+  }
+}
 
 function note(pair, v) {
   if (v === undefined || v === null) return;
@@ -40,6 +65,7 @@ function step(s, line) {
   if (d.type === 'permission-mode') return note(s.perm, String(d.permissionMode ?? ''));
   if (d.type === 'mode') return note(s.mode, String(d.mode ?? ''));
   if (d.type === 'user') {
+    helperResult(s, d);
     // The editor extension's Claude Code writes no permission-mode lines; each message it records has the mode
     // instead (2.1.334, 2 Dec 2026). The terminal's have it too, the same as its permission-mode lines.
     if (typeof d.permissionMode === 'string' && d.permissionMode) note(s.perm, d.permissionMode);
@@ -54,7 +80,8 @@ function step(s, line) {
   const m = d.message;
   if (m.model === '<synthetic>') return; // Claude Code's stand-in answer, written on resume: no model, no count
   const blocks = Array.isArray(m.content) ? m.content : [];
-  if (blocks.some((b) => b?.type === 'tool_use' && b.input && (b.input.run_in_background === true || b.name === 'Monitor'))) s.background = true;
+  for (const b of blocks) if (b?.type === 'tool_use' && HELPER.has(b.name) && typeof b.id === 'string') s.asked[b.id] = true;
+  if (blocks.some((b) => b?.type === 'tool_use' && b.input && !HELPER.has(b.name) && (b.input.run_in_background === true || b.name === 'Monitor'))) s.background = true;
   s.ended = TURN_OVER.has(m.stop_reason) && !blocks.some((b) => b?.type === 'tool_use');
   note(s.model, d.requestedModel ?? m.model);
   note(s.effort, d.effort);
@@ -79,6 +106,7 @@ function loadCache(file, path) {
 export function sessionNow(path, { cache } = {}) {
   if (typeof path !== 'string' || !path) return { ok: false };
   let s = (cache && loadCache(cache, path)) || fresh();
+  s.helpers ??= {}; s.asked ??= {}; // a cache from before helpers were tracked
   let size;
   try { size = fs.statSync(path).size; } catch { return { ok: false }; }
   if (size < s.offset) s = fresh(); // the file was replaced: read it again
@@ -96,5 +124,6 @@ export function sessionNow(path, { cache } = {}) {
     && s.perm[0] !== null && s.perm[0] === s.perm[1] && s.mode[0] === s.mode[1];
   const tokens = s.size ? s.size.input + s.size.cacheRead + s.size.cacheWrite : null;
   const ok = !s.bad && count(tokens) && count(s.base) && s.prompts > 0;
-  return { ok, prompts: s.prompts, first: s.first, tokens, base: s.base, size: s.size, ended: s.ended, same, background: s.background };
+  return { ok, prompts: s.prompts, first: s.first, tokens, base: s.base, size: s.size, ended: s.ended, same,
+    background: s.background || Object.keys(s.helpers).length > 0 };
 }

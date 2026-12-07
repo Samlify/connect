@@ -90,7 +90,8 @@ export function turnOf(line) {
   const at = Date.parse(d.timestamp);
   if (!Number.isSafeInteger(at) || at <= 0) return null;
   const folder = typeof d.cwd === 'string' && d.cwd ? path.basename(d.cwd) : 'Claude Code';
-  return { at, source: `${folder.slice(0, 50)} · Claude Code · ${d.type === 'user' ? 'you' : 'Claude'}`, text: redact(text), cwd: d.cwd };
+  const session = typeof d.sessionId === 'string' && /^[A-Za-z0-9-]{1,64}$/.test(d.sessionId) ? d.sessionId : '';
+  return { at, source: `${folder.slice(0, 50)} · Claude Code · ${d.type === 'user' ? 'you' : 'Claude'}`, text: redact(text), cwd: d.cwd, session };
 }
 
 // A long turn as parts of at most SYNC.chunk characters, cut at line ends where it can.
@@ -128,7 +129,7 @@ export function turnsSince(offsets = {}, { env = process.env, now = Date.now(), 
     for (const line of lines) {
       let turn = turnOf(line);
       if (turn && isOut(turn.cwd)) turn = null;
-      const parts = turn && turn.at >= now - SYNC.maxDays * 86_400_000 ? chunks(turn.text).map((text) => ({ at: turn.at, source: turn.source, text })) : [];
+      const parts = turn && turn.at >= now - SYNC.maxDays * 86_400_000 ? chunks(turn.text).map((text) => ({ at: turn.at, source: turn.source, text, session: turn.session })) : [];
       if (items.length + parts.length > limit) {
         full = true;
         if (items.length) break;

@@ -127,13 +127,13 @@ test('status --json: one object of states and numbers, the last save time, and n
   const h = await twoProjects();
   const dir = h.env.SAMLIFY_CONNECT_HOME;
   const empty = JSON.parse((await runBin(['status', '--json'], { ...h.env, SAMLIFY_CLAUDE_BIN: '/nonexistent' })).stdout);
-  assert.deepEqual(empty, { version: JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version, connected: true, paused: false, claude: { version: null, check: null }, exclusions: 0, saving: null, lastSave: null });
+  assert.deepEqual(empty, { version: JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version, connected: true, paused: false, claude: { version: null, check: null }, exclusions: 0, saving: null, lastSave: null, reader: null });
   fs.writeFileSync(path.join(dir, 'meter.json'), JSON.stringify({ times: 1.8, measured: 3, used: 610000, without: 1100000, at: 1796000000000 }));
   noteSave({ kind: 'save', id: 'r1', from: 'a' }, dir);
   await runBin(['exclude', h.alpha], h.env);
   const r = await runBin(['status', '--json'], { ...h.env, SAMLIFY_CLAUDE_BIN: path.join(ROOT, 'test', 'stub-claude.mjs') });
   const j = JSON.parse(r.stdout);
-  assert.deepEqual(Object.keys(j), ['version', 'connected', 'paused', 'claude', 'exclusions', 'saving', 'lastSave']);
+  assert.deepEqual(Object.keys(j), ['version', 'connected', 'paused', 'claude', 'exclusions', 'saving', 'lastSave', 'reader']);
   assert.deepEqual(j.claude, { version: '2.1.334', check: 'good' });
   assert.equal(j.exclusions, 1);
   assert.deepEqual(j.saving, { used: 610000, without: 1100000, times: 1.8, measured: 3, at: 1796000000000 });

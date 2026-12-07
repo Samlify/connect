@@ -18,6 +18,10 @@
 //                                   check (src/usage.mjs noteAccess)
 //   check-claude                    what `samlify` and the editor run in the background: the Claude Code update check
 //   pause | resume                  Samlify off everywhere until resume: plain Claude Code (src/off.mjs)
+//   reader on | off                 the read-only helper agent on a smaller model (src/reader.mjs); guard is its check
+//                                   before an edit, run by Claude Code
+//   saver on | off                  the plan saver, off until the person says yes (asked once, on Opus; src/implementer.mjs);
+//                                   off leaves the person's folder byte for byte as before
 //   exclude | include [<folder>]    Samlify off, or on again, for one project and the folders under it; exclusions lists
 //                                   them. The library on this computer is built again without it.
 //   status --json                   one JSON object for a program to read: numbers and states, no text of any chat
@@ -38,14 +42,17 @@ import { configDir, createDevice, loadDevice, saveDevice, signHeaders } from '..
 import { assertSecureAddress, createEngine, DEFAULT_ENGINE } from '../src/engine.mjs';
 import { serveStdio } from '../src/mcp.mjs';
 import { buildTools, PublicError, PLAN_LINE, REMOVED_LINE, OFF_LINE } from '../src/tools.mjs';
-import { runHook, runStart, markWelcome } from '../src/hook.mjs';
+import { runHook, runStart, markWelcome, isOffline } from '../src/hook.mjs';
 import { RUN_ENV } from '../src/pace.mjs';
 import { updateLibrary, searchLibrary, forgetLibrary } from '../src/library.mjs';
 import { meterOf } from '../src/saving.mjs';
 import { runCheck, guardLines, checkDue, claudeVersion, checkOf } from '../src/guard.mjs';
 import { paused, setPaused, exclusions, excluded, setExcluded } from '../src/off.mjs';
 import { readSaves } from '../src/pace.mjs';
-import { addHooks, removeHooks, claudeCodeMcpArgs, claudeCodeMcpRemoveArgs, rcFiles, addAlias, removeAlias, addStatusLine, removeStatusLine } from '../src/install.mjs';
+import { addReader, removeReader, setReaderOff, readerOff, readerState, runGuard } from '../src/reader.mjs';
+import { saverOnNow, saverOffNow, offerSaver, noteChoice, SAVER_ASK, SAVER_LINE, SAVER_ON, SAVER_OFF } from '../src/implementer.mjs';
+import readline from 'node:readline';
+import { addHooks, hasHooks, removeHooks, claudeCodeMcpArgs, claudeCodeMcpRemoveArgs, rcFiles, addAlias, removeAlias, addStatusLine, removeStatusLine } from '../src/install.mjs';
 import { runWrapped } from '../src/wrap.mjs';
 import { runStream } from '../src/stream.mjs';
 import { runStatusLine, STATUS_VERB } from '../src/statusline.mjs';
@@ -139,6 +146,16 @@ function logSent(url, body) {
   }
 }
 
+// Lines both pair paths and both library deletions share.
+const DELETED = ['Biblioteket på den här datorn är raderat.', 'The library on this computer is deleted.'];
+const gone = () => { sayErr('Samlify gick inte att nå. Kontrollera anslutningen.', 'Samlify could not be reached. Check your connection.'); process.exit(1); };
+const refused = (status) => {
+  if (status === 402) sayErr('Din Samlify-plan är inte aktiv: samlify.com/konto', 'Your Samlify plan is not active: samlify.com/konto');
+  else if (status === 409) sayErr('Ta bort en dator på samlify.com/account/connect först.', 'Remove a computer at samlify.com/account/connect first.');
+  else return;
+  process.exit(1);
+};
+
 async function pair(code, url) {
   const device = loadDevice() || createDevice();
   const body = JSON.stringify({ code, deviceKey: device.deviceKey, name: os.hostname().replace(/\.local$/, '') });
@@ -147,12 +164,8 @@ async function pair(code, url) {
   let res;
   try {
     res = await fetch(url + PAIR_PATH, { method: 'POST', headers: { 'content-type': 'application/json', 'user-agent': USER_AGENT, ...signHeaders(device, PAIR_PATH, body) }, body, signal: AbortSignal.timeout(10000) });
-  } catch {
-    sayErr('Samlify gick inte att nå. Kontrollera anslutningen.', 'Samlify could not be reached. Check your connection.');
-    process.exit(1);
-  }
-  if (res.status === 402) { sayErr('Din Samlify-plan är inte aktiv: samlify.com/konto', 'Your Samlify plan is not active: samlify.com/konto'); process.exit(1); }
-  if (res.status === 409) { sayErr('Ta bort en dator på samlify.com/account/connect först.', 'Remove a computer at samlify.com/account/connect first.'); process.exit(1); }
+  } catch { gone(); }
+  refused(res.status);
   const data = res.ok ? await res.json().catch(() => null) : null;
   if (!data || typeof data.token !== 'string' || data.token.length < 32) {
     sayErr('Koden fungerade inte. Hämta en ny på samlify.com/account/connect.', 'The code did not work. Get a new one at samlify.com/account/connect.');
@@ -187,7 +200,6 @@ async function codeFromBrowser(url) {
     const r = await fetch(url + p, { method: 'POST', headers: { 'content-type': 'application/json', 'user-agent': USER_AGENT }, body, signal: AbortSignal.timeout(10000) });
     return { status: r.status, data: await r.json().catch(() => null) };
   };
-  const gone = () => { sayErr('Samlify gick inte att nå. Kontrollera anslutningen.', 'Samlify could not be reached. Check your connection.'); process.exit(1); };
   let s;
   try { s = await post(SESSION_PATH, {}); } catch { gone(); }
   if (s.status === 429) { sayErr('För många försök. Vänta en minut och kör kommandot igen.', 'Too many tries. Wait a minute and run the command again.'); process.exit(1); }
@@ -212,8 +224,7 @@ async function codeFromBrowser(url) {
       break;
     }
     if (r.status === 200 || r.status === 429 || r.status >= 500) continue;
-    if (r.status === 402) { sayErr('Din Samlify-plan är inte aktiv: samlify.com/konto', 'Your Samlify plan is not active: samlify.com/konto'); process.exit(1); }
-    if (r.status === 409) { sayErr('Ta bort en dator på samlify.com/account/connect först.', 'Remove a computer at samlify.com/account/connect first.'); process.exit(1); }
+    refused(r.status);
     break;
   }
   sayErr('Länken har gått ut. Kör kommandot igen.', 'The link has run out. Run the command again.');
@@ -254,6 +265,23 @@ async function offerAlias(samlifyBin) {
   const r = mine ? addAlias({ file: mine, samlifyBin }) : { ok: false };
   if (!r.ok) sayErr('Aliaset kunde inte läggas till. Kör samlify i stället för claude.', 'The alias could not be added. Run samlify instead of claude.');
   return true;
+}
+
+// The plan saver, asked once at setup and only on Opus (src/implementer.mjs offerSaver); Enter means yes, anything else
+// no, and the answer is kept. Without a terminal nothing is asked: the saver stays off and one line says how to turn it on.
+async function askSaver() {
+  if (!offerSaver()) return;
+  const out = (l) => process.stdout.write(`${l}\n`);
+  if (!process.stdin.isTTY || !process.stdout.isTTY || process.env.CI) { if (noteChoice(false)) out(SAVER_LINE); return; }
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  rl.on('SIGINT', () => { rl.close(); process.exit(130); });
+  // Closed without an answer (Ctrl+D): no, like any answer other than Enter or yes.
+  const a = await new Promise((done) => { rl.once('close', () => done(null)); rl.question(`${SAVER_ASK[0]} [J/n]\n${SAVER_ASK[1]} [Y/n] `, done); });
+  rl.close();
+  const yes = a !== null && /^(j|ja|y|yes)?$/i.test(a.trim());
+  if (yes && saverOnNow()) { noteChoice(true); out(SAVER_ON[0]); out(SAVER_ON[1]); return; }
+  noteChoice(false);
+  out(SAVER_OFF[0]); out(SAVER_OFF[1]);
 }
 
 // VS Code and Cursor: the Claude Code extension starts claude through Samlify too (src/editors.mjs). Silent: an editor
@@ -308,6 +336,10 @@ async function main() {
     if (!engine.error) await runHook({ input, engine, write: (s) => process.stdout.write(s) });
     return;
   }
+  if (cmd === 'guard') {
+    runGuard({ input: await readStdin(), write: (s) => process.stdout.write(s) });
+    return;
+  }
   if (cmd === 'start') {
     const input = await readStdin();
     runStart({ input, write: (s) => process.stdout.write(s) });
@@ -342,12 +374,11 @@ async function main() {
     // A session ended by a save: its sync waits for the next session end, so the next one starts at once.
     if (process.env[RUN_ENV] && fs.existsSync(path.join(process.env[RUN_ENV], 'saving'))) return;
     // As Claude Code's SessionEnd hook, which holds the exit for it: a short timeout for the reports, and none at all
-    // while Samlify could not be reached a moment ago (src/hook.mjs); they go with a later sync.
+    // while Samlify could not be reached twice in a row a moment ago (src/hook.mjs); they go with a later sync.
     const all = rest.includes('--all');
     const engine = engineOrNull(all ? 15000 : 3000);
     if (engine.error) return;
-    let offline = false;
-    try { offline = !all && Date.now() - fs.statSync(path.join(configDir(), 'offline')).mtimeMs < 300_000; } catch { /* reached last time */ }
+    const offline = !all && isOffline(configDir());
     const pending = path.join(configDir(), 'sync.pending');
     await withLock(async () => {
       // The library on this computer takes in what is new (src/library.mjs). Nothing of it is sent. A keychain that did
@@ -410,6 +441,7 @@ async function main() {
       bar.to(52, 56);
       const h = addHooks({ binPath: bin });
       if (!h.ok) { bar.stop(false); console.error(h.message); process.exit(1); }
+      if (!readerOff()) addReader(); // a file of the same name of the person's own stays as it is
       if (await offerAlias(path.join(path.dirname(bin), 'samlify.mjs'))) setupEditors(path.dirname(bin));
       try { addStatusLine({ binPath: bin }); } catch { /* no limit numbers from the terminal; nothing else changes */ }
     }
@@ -420,6 +452,7 @@ async function main() {
     if (live && wrapper) {
       try { spawn(process.execPath, [path.join(path.dirname(wrapper), 'samlify-connect.mjs'), 'sync', '--all'], { detached: true, stdio: 'ignore' }).unref(); } catch { /* the first session end sends it */ }
       await bar.done();
+      await askSaver();
       markWelcome();
       const run = spawnSync(process.execPath, [wrapper], { stdio: 'inherit' });
       process.exit(run.status ?? 0);
@@ -430,16 +463,12 @@ async function main() {
     try { await sendSetup({ engine: createEngine({ device: loadDevice(), timeoutMs: 2500 }), client: VERSION }); } catch { /* silent */ }
     say('Klart: Samlify finns i Claude Code. Dina chattar stannar på den här datorn.',
       'Done: Samlify is in Claude Code. Your chats stay on this computer.');
-    // William, 2 Dec 2026: after the paste, go straight into Claude Code, no new window. Only in a real terminal; the
-    // trust question and every setting stay Claude Code's own. Claude Code then shows one line that Samlify is on.
-    if (!live || !wrapper) {
-      if (wrapper) say('Öppna ett nytt terminalfönster och skriv claude som vanligt. Ångra: samlify-connect uninstall.', 'Open a new terminal window and type claude as usual. Undo: samlify-connect uninstall.');
-      return;
+    // In a real terminal setup went straight into Claude Code above (William, 2 Dec 2026); here it says what to do.
+    if (wrapper) {
+      await askSaver();
+      say('Öppna ett nytt terminalfönster och skriv claude som vanligt. Ångra: samlify-connect uninstall.', 'Open a new terminal window and type claude as usual. Undo: samlify-connect uninstall.');
     }
-    await bar.done();
-    markWelcome();
-    const run = spawnSync(process.execPath, [wrapper], { stdio: 'inherit' });
-    process.exit(run.status ?? 0);
+    return;
   }
   if (cmd === 'saving') {
     // 2 Dec 2026: savingOf compares tokens per message in different sessions doing different work, with cache reads at
@@ -463,7 +492,7 @@ async function main() {
       version: VERSION, connected: !!loadDevice()?.token, paused: paused(),
       claude: { version: v, check: v ? checkOf(v) : null }, exclusions: ex.broken ? null : ex.paths.length,
       saving: m && { used: n(m.used), without: n(m.without), times: n(m.times), measured: n(m.measured), at: n(m.at) },
-      lastSave: Number.isFinite(last) ? new Date(last).toISOString() : null,
+      lastSave: Number.isFinite(last) ? new Date(last).toISOString() : null, reader: readerOff() ? 'off' : readerState(),
     }));
     return;
   }
@@ -480,8 +509,25 @@ async function main() {
   }
   if (cmd === 'pause' || cmd === 'resume') {
     setPaused(cmd === 'pause');
+    // The reader goes with it: out while paused, back on resume when it is on and setup ran.
+    if (cmd === 'pause') removeReader(); else if (!readerOff() && hasHooks()) addReader();
     if (cmd === 'pause') say('Pausad: Claude Code körs utan Samlify. Slå på igen: samlify-connect resume', 'Paused: Claude Code runs without Samlify. On again: samlify-connect resume');
     else say('Samlify är på igen.', 'Samlify is on again.');
+    return;
+  }
+  if (cmd === 'reader' && (rest[0] === 'on' || rest[0] === 'off')) {
+    const off = rest[0] === 'off';
+    let ok = false;
+    // On: added now when Samlify is in Claude Code (setup ran), else at the next setup.
+    try { ok = setReaderOff(off) && (off || !hasHooks() || paused() || addReader().ok); } catch { ok = false; }
+    if (ok) say(`Läsaren: ${off ? 'av' : 'på'}.`, `The reader: ${rest[0]}.`);
+    else { sayErr('Det gick inte (en egen agent samlify-reader lämnas som den är).', 'That did not work (an agent samlify-reader of your own is left as it is).'); process.exitCode = 1; }
+    return;
+  }
+  if (cmd === 'saver' && (rest[0] === 'on' || rest[0] === 'off')) {
+    const off = rest[0] === 'off';
+    if (off ? saverOffNow() : saverOnNow()) say(...(off ? SAVER_OFF : SAVER_ON));
+    else { sayErr('Det gick inte (en egen agent samlify-implementer lämnas som den är).', 'That did not work (an agent samlify-implementer of your own is left as it is).'); process.exitCode = 1; }
     return;
   }
   if (cmd === 'exclusions') {
@@ -507,7 +553,7 @@ async function main() {
     return;
   }
   if (cmd === 'forget') {
-    if (forgetLibrary()) say('Biblioteket på den här datorn är raderat.', 'The library on this computer is deleted.');
+    if (forgetLibrary()) say(...DELETED);
     else { sayErr('Biblioteket gick inte att radera. Försök igen.', 'The library could not be deleted. Try again.'); process.exitCode = 1; }
     return;
   }
@@ -527,14 +573,16 @@ async function main() {
     removeAlias({ files: rcFiles().all });
     try { removeEditors(); } catch { /* left for the next uninstall */ }
     try { removeStatusLine(); } catch { /* left for the next uninstall */ }
+    removeReader();
+    saverOffNow();
     say('Samlify är borttaget ur Claude Code.', 'Samlify is removed from Claude Code.');
-    if (forgetLibrary()) say('Biblioteket på den här datorn är raderat.', 'The library on this computer is deleted.');
+    if (forgetLibrary()) say(...DELETED);
     else sayErr('Biblioteket gick inte att radera: kör samlify-connect forget.', 'The library could not be deleted: run samlify-connect forget.');
     if (!h.ok) console.error(`${h.file}: not plain JSON, remove the samlify-connect hooks by hand.`);
     return;
   }
   if (cmd === '--version') return console.log(VERSION);
-  console.error('Commands: setup, saving, sent, status, pause, resume, exclude, include, exclusions, forget, uninstall');
+  console.error('Commands: setup, saving, sent, status, pause, resume, exclude, include, exclusions, reader on|off, saver on|off, forget, uninstall');
   process.exit(2);
 }
 

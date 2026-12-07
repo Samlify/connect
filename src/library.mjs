@@ -21,7 +21,14 @@ import { turnsSince, localDay } from './history.mjs';
 import { exclusions, exKey } from './off.mjs';
 
 // keep: the newest passages kept; rounds x perRound: the most one update reads; answers: passages a question gets.
-export const LIB = Object.freeze({ keep: 20000, rounds: 200, perRound: 2000, answers: 3, words: 12, window: 700, floor: 0.34 });
+// Before each prompt (findIn with `prompt`), measured on the 40-turn benchmark of 4 Dec 2026 (33 recalls, 52.3 KB, 13
+// of them the prompt itself): a passage must score `clear` (`clearElsewhere` from another folder, where every hit under
+// it was unrelated), one that repeats the prompt or an earlier passage (`same`, share of words) is left out, and all of
+// them together hold at most `budget` characters: one full window (in that run the first passage averaged 446
+// characters, and in 17 of 33 the second was the first again) and room for a short second, never a stub under `least`.
+export const LIB = Object.freeze({ keep: 20000, rounds: 200, perRound: 2000, answers: 3, words: 12, window: 700, floor: 0.34, clear: 0.5, clearElsewhere: 0.75, same: 0.6, budget: 900, least: 250 });
+// The library's own format: 2 since each item names its session (0.5.3); an older file is built again once.
+const FORMAT = 2;
 const MAGIC = Buffer.from('SLB1');
 const PLAIN = 0, SEALED = 1;
 export const libraryFile = (dir = configDir()) => path.join(dir, 'library.bin');
@@ -84,7 +91,7 @@ export const wordsOf = (text) => (typeof text === 'string' ? (text.toLowerCase()
 
 // ---------- the file ----------
 
-const empty = () => ({ v: 1, offsets: {}, items: [], words: {} });
+const empty = () => ({ v: 1, f: FORMAT, offsets: {}, items: [], words: {} });
 
 // Every word of every passage, to the passages it is in. Built again whole at each update, never patched.
 function postings(items) {
@@ -147,7 +154,7 @@ export function updateLibrary({ env = process.env, dir = configDir(env), now = D
   if (ex.broken) return { skipped: 'exclusions' };
   let got = open(file, key);
   // Built under another list of excluded projects (off.mjs): started again, so nothing of one now out stays in.
-  if (got && (got.lib.ex ?? '') !== exKey(ex)) got = { lib: empty(), fresh: true };
+  if (got && ((got.lib.ex ?? '') !== exKey(ex) || got.lib.f !== FORMAT)) got = { lib: empty(), fresh: true };
   // A library that cannot be opened (its key is gone, or the file is damaged) is started again from the session files.
   const lib = got?.lib ?? empty();
   lib.ex = exKey(ex);
@@ -161,7 +168,7 @@ export function updateLibrary({ env = process.env, dir = configDir(env), now = D
       const sig = sigOf(it.at, it.source, it.text);
       if (seen.has(sig)) continue;
       seen.add(sig);
-      lib.items.push([it.at, it.source, it.text, sig]);
+      lib.items.push([it.at, it.source, it.text, sig, it.session ?? '']);
       added++;
     }
     lib.offsets = offsets;
@@ -198,8 +205,20 @@ function sliceAround(text, found, window) {
   return text.slice(start, start + window).trim();
 }
 
+// Word sets that share at least `LIB.same` of their words (of the two together): the same text, near enough.
+const setOf = (text) => new Set(wordsOf(text));
+function alike(a, b) {
+  if (!a.size || !b.size) return false;
+  let both = 0;
+  for (const w of a) if (b.has(w)) both++;
+  return both / (a.size + b.size - both) >= LIB.same;
+}
+
 // [{ date, source, text }], best first, at most `max`. Pure: the library as read.
-export function findIn(lib, query, { max = LIB.answers } = {}) {
+// `prompt` (the recall before a prompt): { session, folder }. Then nothing comes from that session, nothing that repeats
+// the prompt or a passage already taken, each passage must score clearly (LIB.clear, LIB.clearElsewhere when it is from
+// another folder than `folder`), and the passages together stay within LIB.budget characters. No clear hit: none.
+export function findIn(lib, query, { max = LIB.answers, prompt = null } = {}) {
   if (!lib || !Array.isArray(lib.items) || !lib.items.length || typeof query !== 'string') return [];
   const q = [...new Set(wordsOf(query))].slice(0, LIB.words);
   if (!q.length) return [];
@@ -222,22 +241,38 @@ export function findIn(lib, query, { max = LIB.answers } = {}) {
   }
   hits.sort((a, b) => b.score - a.score || lib.items[b.i][0] - lib.items[a.i][0]);
   const out = [];
+  const taken = prompt ? [setOf(query)] : [];
+  const session = prompt && typeof prompt.session === 'string' ? prompt.session : '';
+  const folder = prompt && typeof prompt.folder === 'string' ? prompt.folder.slice(0, 50) : '';
+  let room = LIB.budget;
   for (const h of hits) {
     if (out.length >= max) break;
-    const [at, source, text] = lib.items[h.i];
+    const [at, source, text, , from] = lib.items[h.i];
     if (!Number.isSafeInteger(at) || typeof source !== 'string' || typeof text !== 'string') continue;
-    out.push({ date: localDay(at), source, text: sliceAround(text, h.ws, LIB.window) });
+    let slice = sliceAround(text, h.ws, LIB.window);
+    if (prompt) {
+      if (session && from === session) continue;
+      if (h.score < (folder && source.startsWith(`${folder} · `) ? LIB.clear : LIB.clearElsewhere)) continue;
+      const set = setOf(slice);
+      if (taken.some((t) => alike(t, set))) continue;
+      if (room < LIB.least) break;
+      if (slice.length > room) slice = slice.slice(0, room - 1).trimEnd() + '…';
+      room -= slice.length;
+      taken.push(set);
+    }
+    out.push({ date: localDay(at), source, text: slice });
   }
   return out;
 }
 
 // The passages for `query` from this computer's library: [] when there is none, it is locked, or nothing answers.
-export function searchLibrary(query, { env = process.env, dir = configDir(env) } = {}) {
+// `prompt`: as findIn, for the recall before a prompt.
+export function searchLibrary(query, { env = process.env, dir = configDir(env), prompt = null } = {}) {
   const k = keyOf({ env, create: false });
   if (k.error) return [];
   const got = open(libraryFile(dir), k.key ?? null);
   // A library built under another list of excluded projects is not searched until it is built again.
-  return got && (got.lib.ex ?? '') === exKey(exclusions(env)) ? findIn(got.lib, query) : [];
+  return got && (got.lib.ex ?? '') === exKey(exclusions(env)) ? findIn(got.lib, query, { prompt }) : [];
 }
 
 // Deletes the library on this computer (and a copy a stopped update left) and its key. true when both are gone.

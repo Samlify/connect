@@ -169,17 +169,31 @@ Node 22 or newer. Python 3 for the terminal tests. No account needed; the tests 
 | `exclude <folder>` | Turn Samlify off for one project and every folder under it (the current folder if you give none). Its chats are taken out of the library on this computer, never go in again, and are never searched. Claude Code runs there as if Samlify were not there. |
 | `include <folder>` | Turn Samlify on again for that project. Its chats go back into the library. |
 | `exclusions` | The projects Samlify is off in. |
+| `reader off` | Turn the reader off: your own model does all the searching and reading again. `reader on` turns it back on. |
 | `forget` | Delete the library on this computer. |
-| `uninstall` | Take Samlify out of Claude Code and delete the library. Your own status line comes back as it was. |
+| `uninstall` | Take Samlify out of Claude Code and delete the library. Your own status line comes back as it was, and the reader is taken out. |
+
+## The reader
+
+Much of a session is searching and reading files before any change is made. Samlify adds a helper for that part: a Claude Code agent named `samlify-reader` that runs on Claude's smaller model, Haiku. Your session hands it broad searches, and it answers with short findings (file, line, one line on what is there) instead of whole files. The reading costs less, and less text piles up in your session.
+
+- It can only read: its tools are Read, Grep and Glob. It cannot edit, write or run commands.
+- Your own model, effort, mode and permissions stay exactly as you set them. The smaller model is named only in the helper's own file, `~/.claude/agents/samlify-reader.md`.
+- Before your session changes a file, it reads that file itself. If it used the reader and tries to edit a file it never read, Samlify stops that one edit and asks it to read the file first.
+- It is offered only where Samlify is on: not while paused, not in an excluded project.
+- If you already have an agent named `samlify-reader`, Samlify leaves yours alone and adds nothing.
+- `samlify-connect reader off` takes it out. `uninstall` takes it out too.
+
+How much it saves depends on how you work. On the founder's own sessions we estimate a few percent of the plan, from Claude Code's own token counts on this computer. That is an estimate until a measured run backs it.
 
 ## When samlify.com cannot be reached
 
-Your work goes on. Claude Code runs as usual, without the saving, and the history search still works, because the library is on your computer. Nothing waits more than a few seconds: after one request that gets no answer, Samlify stops asking for five minutes. Nothing is printed about it. The numbers in the background are sent later.
+Your work goes on. Claude Code runs as usual, without the saving, and the history search still works, because the library is on your computer. Nothing waits more than a few seconds: after two requests in a row get no answer, Samlify stops asking for five minutes. Nothing is printed about it. The numbers in the background are sent later.
 
 ## What it never does
 
 - It never sees your Claude login or your subscription, and it is not a proxy: it never sits between you and Anthropic.
-- It never sets a model, effort, mode or permission, and never answers Claude Code's questions for you.
+- It never changes your model, effort, mode or permission, and never answers Claude Code's questions for you. The one model it names is for its own read-only helper (see The reader).
 - It never deletes a session: `claude --resume` opens every earlier one as before.
 - When anything is unsure, you get plain Claude Code.
 

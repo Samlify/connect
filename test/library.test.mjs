@@ -7,6 +7,7 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { spawnSync } from 'node:child_process';
 import { tempHome, writeSession, prompt, answer } from './helpers.mjs';
 import { updateLibrary, searchLibrary, findIn, libraryFile, forgetLibrary, wordsOf, keyOf, LIB } from '../src/library.mjs';
@@ -123,4 +124,72 @@ test('the library keeps the newest LIB.keep parts', () => {
   // The oldest five are gone, the newest is there.
   assert.deepEqual(searchLibrary('kx4q staging', t.opts), []);
   assert.deepEqual(searchLibrary(`kx${LIB.keep + 4}q staging`, t.opts).map((p) => p.text), [`Note kx${LIB.keep + 4}q about the staging database move.`]);
+});
+
+// 4 Dec 2026 benchmark: 33 recalls, 52.3 KB in all; 13 quoted the prompt just typed and in 17 the second passage was
+// the first again. Before a prompt (findIn with `prompt`) recall now leaves those out and stays small.
+const libS = (rows) => {
+  const items = rows.map(([text, session = '', folder = 'shop'], i) => [Date.now() - (rows.length - i) * 1000, `${folder} · Claude Code · you`, text, `s${i}`, session]);
+  const words = {};
+  items.forEach((it, i) => { for (const w of new Set(wordsOf(it[2]))) (words[w] ??= []).push(i); });
+  return JSON.parse(JSON.stringify({ v: 1, offsets: {}, items, words }));
+};
+const HERE = { session: 'live-1', folder: 'shop' };
+
+test('recall before a prompt: never from the session itself', () => {
+  const l = libS([['refund total may never exceed the order total, in integer cents', 'live-1'], ['refund total is capped by the order total in integer cents', 'old-2']]);
+  const q = 'how do refunds work with the order total cap?';
+  assert.equal(findIn(l, q).length, 2, 'the plain search (the recall tool) still finds both');
+  assert.deepEqual(findIn(l, q, { prompt: HERE }).map((p) => p.text), ['refund total is capped by the order total in integer cents']);
+});
+
+test('recall before a prompt: not the prompt again, and no passage twice or nearly twice', () => {
+  const prompt = 'Add refunds: refund(store, order_id, amount) appends to a refunds list; the total refunded may never exceed the order total.';
+  const l = libS([
+    [prompt, 'other-run'],
+    ['Add refunds: refund(store, order_id, amount) appends to a refunds list; the total refunded may never exceed the total.', 'other-run-2'],
+    ['Refunds are in: refund(store, order_id, amount) checks the total refunded against the order total and stores cents.', 'a'],
+    ['Refunds are in: refund(store, order_id, amount) checks the total refunded against the order total and stores cents!', 'b'],
+    // Unrelated history, so the words of the question weigh as in a real library.
+    ...['the logo stays orange', 'deploy on friday', 'add a list of appends to the log', 'never exceed the rate limit', 'the meeting may move'].map((t) => [t, 'z']),
+  ]);
+  const got = findIn(l, prompt, { prompt: HERE });
+  assert.equal(got.length, 1, JSON.stringify(got));
+  assert.match(got[0].text, /^Refunds are in/);
+});
+
+test('recall before a prompt: nothing when nothing answers clearly, and a stricter bar for other folders', () => {
+  const l = libS([
+    ['the staging database moves to eu-north-1 on friday', 's1', 'infra'],
+    ['the logo stays orange', 's2', 'shop'],
+  ]);
+  const q = 'when does the staging database move, and what about the backups, the invoices and the logo?';
+  assert.ok(findIn(l, q).length >= 1, 'the plain search finds the weak hits');
+  assert.deepEqual(findIn(l, q, { prompt: HERE }), [], 'weak hits are not added to a prompt');
+  const strong = 'when does the staging database move to eu-north-1?';
+  assert.equal(findIn(l, strong, { prompt: HERE }).length, 1, 'a clear hit from another folder still comes');
+});
+
+test('recall before a prompt: all passages together stay within LIB.budget characters, no stub under LIB.least', () => {
+  const long = (k) => `staging database note ${k} ` + 'with more words about the staging database move '.repeat(30);
+  const l = libS([[long('alpha'), 'a'], [long('beta zulu'), 'b'], [long('gamma yankee'), 'c']]);
+  const got = findIn(l, 'staging database move', { prompt: HERE });
+  const total = got.reduce((s, p) => s + p.text.length, 0);
+  assert.ok(got.length >= 1 && total <= LIB.budget, `${got.length} passages, ${total} characters`);
+  for (const p of got) assert.ok(p.text.length >= LIB.least || got.length === 1);
+});
+
+test('the library records each passage\'s session, and a library of the older format is built again once', () => {
+  const t = home();
+  const { session } = seed(t.opts.env);
+  updateLibrary(t.opts);
+  const file = libraryFile(t.opts.dir);
+  const read = () => JSON.parse(zlib.gunzipSync(fs.readFileSync(file).subarray(5)).toString('utf8'));
+  const lib = read();
+  assert.ok(lib.items.every((it) => it[4] === session));
+  // An older library: no format mark, items without a session. The next update builds it again from the session files.
+  const old = { ...lib, f: undefined, items: lib.items.map((it) => it.slice(0, 4)) };
+  fs.writeFileSync(file, Buffer.concat([Buffer.from('SLB1'), Buffer.from([0]), zlib.gzipSync(Buffer.from(JSON.stringify(old)))]));
+  updateLibrary(t.opts);
+  assert.ok(read().items.every((it) => it[4] === session), 'built again with sessions');
 });
