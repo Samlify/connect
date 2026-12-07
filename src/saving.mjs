@@ -195,13 +195,14 @@ export function meterOf({ env = process.env, now = Date.now(), dir = configDir(e
   return {
     ...base,
     // Public wording never says how (William, 2 Dec 2026): what it used, what it would have used, how much further.
+    // Never the word tokens either (7 Dec 2026): the person thinks in usage of their plan.
     lines: [
       more
-        ? `Den här veckan: hade använt ${fmt(would, 'sv')} tokens, använde ${fmt(used, 'sv')}. Din plan räckte ${t('sv')} gånger längre.`
-        : `Den här veckan: hade använt ${fmt(would, 'sv')} tokens, använde ${fmt(used, 'sv')}. Inget sparat den här veckan.`,
+        ? `Den här veckan: hade använt ${fmt(would, 'sv')}, använde ${fmt(used, 'sv')}. Din plan räckte ${t('sv')} gånger längre.`
+        : `Den här veckan: hade använt ${fmt(would, 'sv')}, använde ${fmt(used, 'sv')}. Inget sparat den här veckan.`,
       more
-        ? `This week: would have used ${fmt(would, 'en')} tokens, used ${fmt(used, 'en')}. Your plan went ${t('en')} times as far.`
-        : `This week: would have used ${fmt(would, 'en')} tokens, used ${fmt(used, 'en')}. Nothing saved this week.`,
+        ? `This week: would have used ${fmt(would, 'en')}, used ${fmt(used, 'en')}. Your plan went ${t('en')} times as far.`
+        : `This week: would have used ${fmt(would, 'en')}, used ${fmt(used, 'en')}. Nothing saved this week.`,
     ],
   };
 }

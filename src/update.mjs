@@ -131,7 +131,7 @@ export function untar(gz) {
   return files;
 }
 
-async function readCapped(res, cap) {
+export async function readCapped(res, cap) {
   if (Number(res.headers.get('content-length')) > cap) throw new Error('big');
   const b = Buffer.from(await res.arrayBuffer());
   if (b.length > cap) throw new Error('big');

@@ -27,6 +27,8 @@
 //   status --json                   one JSON object for a program to read: numbers and states, no text of any chat
 //   update-check | contract         the background update of the installed copy (src/update.mjs), and what a copy says
 //                                   it is (version and contract) before an update applies it
+//   menubar on | off                Samlify in the Mac menu bar: the plan's usage, this week's result, pause and resume
+//                                   (asked once at setup on a Mac; src/menubar.mjs). Off takes the app and its login item out
 //   status-line                     Claude Code's status line: keeps the plan's limit numbers, then runs the person's own
 //                                   status line unchanged (src/statusline.mjs)
 // `samlify` (bin/samlify.mjs) loads this file and runs claude itself, saving in long sessions (src/wrap.mjs), and
@@ -61,6 +63,7 @@ import { newRun } from '../src/pace.mjs';
 import { NOTICE, USER_AGENT } from '../src/notice.mjs';
 import { noteActivity, activeDue, sendActive, noteSetup, sendSetup, sendUsage, noteAccess, planOff, removedNow, planDue, PLAN_PATH } from '../src/usage.mjs';
 import { noteSent, readSent, sentLines } from '../src/sent.mjs';
+import { offerMenubar, noteMenubar, menubarOn, menubarOff, menubarOut, MENUBAR_ASK, MENUBAR_LATER, MENUBAR_SOON, MENUBAR_NO, MENUBAR_OFF, MENUBAR_STUCK } from '../src/menubar.mjs';
 import { newerCopy, kick, checkOnce, installedRoot, contractOf, statusLines, pointCurrent, baseOf } from '../src/update.mjs';
 
 const BIN = fileURLToPath(import.meta.url);
@@ -267,21 +270,39 @@ async function offerAlias(samlifyBin) {
   return true;
 }
 
+// One question in the terminal: the answer, null when closed without one (Ctrl+D), false where no terminal can be asked.
+async function askLine(q) {
+  if (!process.stdin.isTTY || !process.stdout.isTTY || process.env.CI) return false;
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  rl.on('SIGINT', () => { rl.close(); process.exit(130); });
+  const a = await new Promise((done) => { rl.once('close', () => done(null)); rl.question(q, done); });
+  rl.close();
+  return a;
+}
+
 // The plan saver, asked once at setup and only on Opus (src/implementer.mjs offerSaver); Enter means yes, anything else
 // no, and the answer is kept. Without a terminal nothing is asked: the saver stays off and one line says how to turn it on.
 async function askSaver() {
   if (!offerSaver()) return;
   const out = (l) => process.stdout.write(`${l}\n`);
-  if (!process.stdin.isTTY || !process.stdout.isTTY || process.env.CI) { if (noteChoice(false)) out(SAVER_LINE); return; }
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  rl.on('SIGINT', () => { rl.close(); process.exit(130); });
+  const a = await askLine(`${SAVER_ASK[0]} [J/n]\n${SAVER_ASK[1]} [Y/n] `);
+  if (a === false) { if (noteChoice(false)) out(SAVER_LINE); return; }
   // Closed without an answer (Ctrl+D): no, like any answer other than Enter or yes.
-  const a = await new Promise((done) => { rl.once('close', () => done(null)); rl.question(`${SAVER_ASK[0]} [J/n]\n${SAVER_ASK[1]} [Y/n] `, done); });
-  rl.close();
   const yes = a !== null && /^(j|ja|y|yes)?$/i.test(a.trim());
   if (yes && saverOnNow()) { noteChoice(true); out(SAVER_ON[0]); out(SAVER_ON[1]); return; }
   noteChoice(false);
   out(SAVER_OFF[0]); out(SAVER_OFF[1]);
+}
+
+// The menu bar, asked once at setup and only on a Mac once the app is out (src/menubar.mjs offerMenubar); yes must be
+// said, anything else is no and is kept. Without a terminal nothing is asked and nothing is kept. The app says what it
+// did; here only that it could not, printed also under setup's quiet loading bar, like the saver's answer.
+async function askMenubar(cli) {
+  if (!offerMenubar()) return;
+  const a = await askLine(MENUBAR_ASK);
+  if (a === false) return;
+  if (!/^(j|ja|y|yes)$/i.test(String(a).trim())) { noteMenubar(false); console.log(MENUBAR_LATER); }
+  else if (!(await menubarOn({ cli }))) console.log(MENUBAR_NO);
 }
 
 // VS Code and Cursor: the Claude Code extension starts claude through Samlify too (src/editors.mjs). Silent: an editor
@@ -453,6 +474,7 @@ async function main() {
       try { spawn(process.execPath, [path.join(path.dirname(wrapper), 'samlify-connect.mjs'), 'sync', '--all'], { detached: true, stdio: 'ignore' }).unref(); } catch { /* the first session end sends it */ }
       await bar.done();
       await askSaver();
+      await askMenubar(path.join(path.dirname(wrapper), 'samlify-connect.mjs'));
       markWelcome();
       const run = spawnSync(process.execPath, [wrapper], { stdio: 'inherit' });
       process.exit(run.status ?? 0);
@@ -466,6 +488,7 @@ async function main() {
     // In a real terminal setup went straight into Claude Code above (William, 2 Dec 2026); here it says what to do.
     if (wrapper) {
       await askSaver();
+      await askMenubar(path.join(path.dirname(wrapper), 'samlify-connect.mjs'));
       say('Öppna ett nytt terminalfönster och skriv claude som vanligt. Ångra: samlify-connect uninstall.', 'Open a new terminal window and type claude as usual. Undo: samlify-connect uninstall.');
     }
     return;
@@ -530,6 +553,19 @@ async function main() {
     else { sayErr('Det gick inte (en egen agent samlify-implementer lämnas som den är).', 'That did not work (an agent samlify-implementer of your own is left as it is).'); process.exitCode = 1; }
     return;
   }
+  if (cmd === 'menubar' && rest[0] === 'off') {
+    const gone = menubarOff();
+    noteMenubar(false);
+    if (gone) say(...MENUBAR_OFF); else { console.error(MENUBAR_STUCK); process.exitCode = 1; }
+    return;
+  }
+  if (cmd === 'menubar' && rest[0] === 'on') {
+    // The settled copy when setup made one (what the hooks run), else this one.
+    const settled = path.join(configDir(), 'current', 'bin', 'samlify-connect.mjs');
+    const no = !menubarOut() ? MENUBAR_SOON : !(await menubarOn({ cli: fs.existsSync(settled) ? settled : BIN })) && MENUBAR_NO;
+    if (no) { console.error(no); process.exitCode = 1; }
+    return;
+  }
   if (cmd === 'exclusions') {
     const ex = exclusions();
     if (ex.broken) { sayErr('Listan gick inte att läsa, så Samlify är av överallt tills den är lagad.', 'The list could not be read, so Samlify is off everywhere until it is fixed.'); process.exitCode = 1; return; }
@@ -575,6 +611,7 @@ async function main() {
     try { removeStatusLine(); } catch { /* left for the next uninstall */ }
     removeReader();
     saverOffNow();
+    if (!menubarOff()) console.error(MENUBAR_STUCK);
     say('Samlify är borttaget ur Claude Code.', 'Samlify is removed from Claude Code.');
     if (forgetLibrary()) say(...DELETED);
     else sayErr('Biblioteket gick inte att radera: kör samlify-connect forget.', 'The library could not be deleted: run samlify-connect forget.');
@@ -582,7 +619,7 @@ async function main() {
     return;
   }
   if (cmd === '--version') return console.log(VERSION);
-  console.error('Commands: setup, saving, sent, status, pause, resume, exclude, include, exclusions, reader on|off, saver on|off, forget, uninstall');
+  console.error('Commands: setup, saving, sent, status, pause, resume, exclude, include, exclusions, reader on|off, saver on|off, menubar on|off, forget, uninstall');
   process.exit(2);
 }
 

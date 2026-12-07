@@ -111,8 +111,8 @@ test('meter: would have used and used, weighted by price, only for sessions thro
   // answer reads 200000 from the cache (10 + 0.1 x 200000 + 1000 = 21010), and the later ones span 150000 more cache
   // reads (24010, 21960).
   assert.equal(m.would, 32010 + 21010 + 24010 + 21960 + 150 + 1000);
-  assert.equal(m.lines[1], 'This week: would have used 100,140 tokens, used 89,640. Your plan went 1.1 times as far.');
-  assert.match(m.lines[0], /^Den här veckan: hade använt 100\s140 tokens, använde 89\s640\. Din plan räckte 1,1 gånger längre\./);
+  assert.equal(m.lines[1], 'This week: would have used 100,140, used 89,640. Your plan went 1.1 times as far.');
+  assert.match(m.lines[0], /^Den här veckan: hade använt 100\s140, använde 89\s640\. Din plan räckte 1,1 gånger längre\./);
   assert.doesNotMatch(m.lines.join(' '), /save|omstart|cache|weigh|vikt/i, 'the line never says how');
 });
 

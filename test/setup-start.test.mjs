@@ -7,7 +7,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { startServer, tempHome, CODE, BIN } from './helpers.mjs';
+import os from 'node:os';
 import { configDir } from '../src/device.mjs';
+import { MENUBAR_ASK, MENUBAR_LATER, menubarChoice, menubarOut } from '../src/menubar.mjs';
+
+// 7 Dec 2026: once the menu bar app's hash was pinned, setup on a Mac asked "Show Samlify in the menu bar?" and this
+// test, which never typed anything, waited 30 s and was killed. The question is real, so the test answers it: no (yes
+// would download the app from samlify.com), and checks that no is kept and setup goes on into Claude Code.
+const asksMenubar = process.platform === 'darwin' && menubarOut() && parseInt(os.release()) >= 22;
 
 let srv;
 before(async () => { srv = await startServer(); });
@@ -22,8 +29,11 @@ test('in a terminal, setup starts Claude Code once and leaves the one-time line'
   // Async: the fake server lives in this process and must keep answering.
   const r = await new Promise((resolve) => {
     const child = spawn('python3', ['-c', 'import pty,sys; sys.exit(pty.spawn(sys.argv[1:]) >> 8)', process.execPath, BIN, 'setup', CODE, '--engine', srv.url], { env });
-    let stdout = '';
-    child.stdout.on('data', (c) => { stdout += c; });
+    let stdout = '', answered = false;
+    child.stdout.on('data', (c) => {
+      stdout += c;
+      if (!answered && stdout.includes(MENUBAR_ASK.split('\n')[1].trim())) { answered = true; child.stdin.write('n\n'); }
+    });
     child.stderr.on('data', (c) => { stdout += c; });
     const timer = setTimeout(() => child.kill(), 30000);
     child.on('close', (status) => { clearTimeout(timer); resolve({ status, stdout, stderr: '' }); });
@@ -36,4 +46,8 @@ test('in a terminal, setup starts Claude Code once and leaves the one-time line'
   assert.ok(calls.some((c) => c.startsWith('[mcp ')), calls.join('\n'));
   assert.ok(calls.some((c) => !c.startsWith('[mcp ')), 'Claude Code itself was started: ' + calls.join('\n'));
   assert.ok(fs.existsSync(path.join(configDir(t.env), 'welcome')));
+  // Asked once on a Mac once the app is out, never elsewhere; the no is kept.
+  assert.equal(r.stdout.split(MENUBAR_ASK.split('\n')[1].trim()).length - 1, asksMenubar ? 1 : 0, r.stdout);
+  assert.equal(menubarChoice(t.env), asksMenubar ? false : null);
+  if (asksMenubar) assert.ok(r.stdout.includes(MENUBAR_LATER.split(':')[0]), r.stdout);
 });

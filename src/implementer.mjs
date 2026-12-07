@@ -99,16 +99,17 @@ export const SAVER_ASK = ['Låt Sonnet skriva koden medan Opus planerar och kont
   'Let Sonnet write the code while Opus plans and checks? On Opus, your plan then lasts about twice as long on coding work.'];
 // The line where no question can be asked (setup without a terminal, the session start): the question and the command.
 export const SAVER_LINE = `${SAVER_ASK[0]} Ja: samlify-connect saver on\n${SAVER_ASK[1]} Yes: samlify-connect saver on`;
-const choiceFile = (env) => path.join(configDir(env), 'saver.json');
+// `name`: the question's own note, so the menu bar question (src/menubar.mjs, menubar.json) is kept the same way.
+const choiceFile = (env, name) => path.join(configDir(env), `${name}.json`);
 // true or false once answered, else null.
-export function saverChoice(env = process.env) {
-  try { const y = JSON.parse(fs.readFileSync(choiceFile(env), 'utf8')).yes; return typeof y === 'boolean' ? y : null; } catch { return null; }
+export function saverChoice(env = process.env, name = 'saver') {
+  try { const y = JSON.parse(fs.readFileSync(choiceFile(env, name), 'utf8')).yes; return typeof y === 'boolean' ? y : null; } catch { return null; }
 }
-export function noteChoice(yes, env = process.env) {
+export function noteChoice(yes, env = process.env, name = 'saver') {
   try {
     fs.mkdirSync(configDir(env), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(choiceFile(env) + '.tmp', JSON.stringify({ yes, at: Date.now() }), { mode: 0o600 });
-    fs.renameSync(choiceFile(env) + '.tmp', choiceFile(env));
+    fs.writeFileSync(choiceFile(env, name) + '.tmp', JSON.stringify({ yes, at: Date.now() }), { mode: 0o600 });
+    fs.renameSync(choiceFile(env, name) + '.tmp', choiceFile(env, name));
     return true;
   } catch { return false; }
 }

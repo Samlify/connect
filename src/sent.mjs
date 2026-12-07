@@ -39,7 +39,7 @@ export function readSent(dir = configDir()) {
 }
 
 const KIND = [[/save$/, 'Save decision'], [/plan$/, 'Is the plan active?'], [/pair$/, 'Connect this computer'], [/session$/, 'Start sign-in'],
-  [/poll$/, 'Sign-in done?'], [/json$/, 'Update check'], [/tgz$/, 'Update download'], [/usage$/, 'Usage numbers']];
+  [/poll$/, 'Sign-in done?'], [/json$/, 'Update check'], [/tgz$/, 'Update download'], [/zip$/, 'Menu bar app download'], [/usage$/, 'Usage numbers']];
 
 export function sentLines(entries, { all = false } = {}) {
   if (!entries.length) return ['Nothing sent to Samlify yet.'];

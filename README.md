@@ -39,14 +39,14 @@ Your browser opens, you sign in at samlify.com and press one button. Claude Code
 
 ## Check your own number
 
-The 47% is one person's work. Yours will differ, so Samlify Connect counts it on your computer, from Claude Code's own token counts:
+The 47% is one person's work. Yours will differ, so Samlify Connect counts it on your computer, from Claude Code's own counts:
 
 ```
 samlify-connect saving
 ```
 
 ```
-This week: would have used 1,240,000 tokens, used 610,000. Your plan went 2.0 times as far.
+This week: would have used 1,240,000, used 610,000. Your plan went 2.0 times as far.
 ```
 
 (An example of the format, not a promise.) Until there is a saving to count, it says so. It never shows a number it could not count.
@@ -62,6 +62,7 @@ Only these, and nothing else:
 | While you work | Three numbers and a yes or no about the current session: its size now, its size at its start, how many messages you typed, and whether it continues an earlier one. Samlify answers with its save decision. |
 | In the background | Counts and versions: Samlify Connect's version and your operating system (once); how many sessions and messages since the last report (at most hourly); an empty request asking whether your plan is active (at most hourly); the week's and today's numbers behind `saving`, with the Claude Code version; your Claude plan's reset times and percent used as Claude Code shows them, with your time zone offset. |
 | Update checks | A request for the newest version and, when there is one, its download. Nothing in the body. |
+| The menu bar (Mac, only if you say yes) | One download of the menu bar app. Nothing in the body. The app itself sends nothing. |
 
 Every request also has the program's name in its headers and, once this computer is connected, a signature and a token that prove it is this computer.
 
@@ -83,10 +84,11 @@ All requests go to `https://samlify.com` over HTTPS, as JSON (`POST`) or plain `
 | `POST /account/api/connect/usage`, `event: "limits"` | `client`, `seven_day_resets_at`, `seven_day_used_pct`, `five_hour_resets_at`, `five_hour_used_pct`, `tz_offset_min` (numbers, as Claude Code shows them) | nothing used |
 | `POST /account/api/connect/plan` (at most hourly) | `{}` | whether your plan is active |
 | `GET /connect/latest.json`, then `GET /connect/samlify-connect-<version>.tgz` | none | the newest version, its SHA-256 and signature; the package |
+| `GET /connect/samlify-menubar-<hash>.zip` (only when you say yes to the menu bar) | none | the menu bar app (at most 2 MB), installed only if its SHA-256 is the one in this package |
 
 Headers: `content-type`, `user-agent` (`samlify-connect` and its copyright notice) and, from the `pair` request on, `x-samlify-device-time` and `x-samlify-device-signature` (a timestamp and this computer's signature over the path, time and body); once connected also `authorization` with this computer's token. No cookies.
 
-The same list, in code: [`src/usage.mjs`](src/usage.mjs) builds every background report from named numbers, [`src/hook.mjs`](src/hook.mjs) sends the session numbers, and every request is written to the `sent` log by [`src/sent.mjs`](src/sent.mjs) before it goes, from the only three places that send: [`src/engine.mjs`](src/engine.mjs), the sign-in in [`bin/samlify-connect.mjs`](bin/samlify-connect.mjs) and the update check in [`src/update.mjs`](src/update.mjs).
+The same list, in code: [`src/usage.mjs`](src/usage.mjs) builds every background report from named numbers, [`src/hook.mjs`](src/hook.mjs) sends the session numbers, and every request is written to the `sent` log by [`src/sent.mjs`](src/sent.mjs) before it goes, from the only four places that send: [`src/engine.mjs`](src/engine.mjs), the sign-in in [`bin/samlify-connect.mjs`](bin/samlify-connect.mjs), the update check in [`src/update.mjs`](src/update.mjs) and the menu bar download in [`src/menubar.mjs`](src/menubar.mjs).
 
 ### See every request yourself
 
@@ -170,6 +172,7 @@ Node 22 or newer. Python 3 for the terminal tests. No account needed; the tests 
 | `include <folder>` | Turn Samlify on again for that project. Its chats go back into the library. |
 | `exclusions` | The projects Samlify is off in. |
 | `reader off` | Turn the reader off: your own model does all the searching and reading again. `reader on` turns it back on. |
+| `menubar on` | On a Mac (macOS 13 or later), once the menu bar app is out (until then it says so): Samlify's mark in the menu bar. Click it for your Claude plan's usage, this week's result, and pause or resume. It reads only Samlify's own files and never uses the network. `menubar off` or `uninstall` takes it and its login item out. |
 | `forget` | Delete the library on this computer. |
 | `uninstall` | Take Samlify out of Claude Code and delete the library. Your own status line comes back as it was, and the reader is taken out. |
 
