@@ -83,6 +83,7 @@ All requests go to `https://samlify.com` over HTTPS, as JSON (`POST`) or plain `
 | `POST /account/api/connect/usage`, `event: "saving"` | `client`, `claude` (the Claude Code version), `used`, `without`, `measured`, `saves`, `day_used`, `day_without`, `day_measured`, `day_saves`, `times` (numbers) | nothing used |
 | `POST /account/api/connect/usage`, `event: "limits"` | `client`, `seven_day_resets_at`, `seven_day_used_pct`, `five_hour_resets_at`, `five_hour_used_pct`, `tz_offset_min` (numbers, as Claude Code shows them) | nothing used |
 | `POST /account/api/connect/plan` (at most hourly) | `{}` | whether your plan is active |
+| `POST /account/api/connect/redeem` (only when you run `redeem`) | `code` (the code you typed) | whether it was added, and your lifetime plan |
 | `GET /connect/latest.json`, then `GET /connect/samlify-connect-<version>.tgz` | none | the newest version, its SHA-256 and signature; the package |
 | `GET /connect/samlify-menubar-<hash>.zip` (only when you say yes to the menu bar) | none | the menu bar app (at most 2 MB), installed only if its SHA-256 is the one in this package |
 
@@ -163,6 +164,7 @@ Node 22 or newer. Python 3 for the terminal tests. No account needed; the tests 
 | Command | What it does |
 |---|---|
 | `setup` | Connect this computer and add Samlify to Claude Code. |
+| `redeem <code>` | Add an AppSumo lifetime code to your account: 1 code is Pro, 2 Max, 3 Ultra. |
 | `saving` | This week's numbers, counted on this computer. |
 | `sent` | Every request sent to Samlify (`--all` for the whole log). |
 | `status` | Whether this computer is connected, the version, and whether Samlify is paused or off in any project. `status --json` gives the same as one line of JSON for a program to read: states and numbers only, never text from a chat. |

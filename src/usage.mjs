@@ -29,19 +29,45 @@ const COUNT_MAX = 1e6, TOKENS_MAX = 1e13;
 const whole = (n, max) => (Number.isSafeInteger(n) && n >= 0 && n <= max ? n : null);
 
 const stateFile = (dir) => path.join(dir, 'usage.json');
-const readState = (dir) => { try { const s = JSON.parse(fs.readFileSync(stateFile(dir), 'utf8')); return s && typeof s === 'object' ? s : {}; } catch { return {}; } };
-function noteState(dir, patch) {
+export const readState = (dir) => { try { const s = JSON.parse(fs.readFileSync(stateFile(dir), 'utf8')); return s && typeof s === 'object' ? s : {}; } catch { return {}; } };
+// One writer at a time (8 Dec 2026): hook, ping and sync each read, change and write this file; without a lock one wrote
+// back an old read and another's note was lost (the active ping went twice). A lock left by a dead writer is taken once
+// stale; one not had in LOCK_WAIT_MS writes nothing (false).
+const LOCK_WAIT_MS = 1000, LOCK_STALE_MS = 5000;
+function withLock(dir, fn) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const lock = path.join(dir, 'usage.lock'), end = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    try { fs.closeSync(fs.openSync(lock, 'wx', 0o600)); break; } catch (e) { if (e?.code !== 'EEXIST') throw e; }
+    let age;
+    try { age = Date.now() - fs.statSync(lock).mtimeMs; } catch { continue; } // gone meanwhile: try again at once
+    // Stale also when its time is far ahead or does not read (NaN): a clock set back must not hold the file shut.
+    if (!(Math.abs(age) <= LOCK_STALE_MS)) fs.rmSync(lock, { force: true });
+    else if (Date.now() < end) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+    else throw 0;
+  }
+  try { return fn(); } finally { fs.rmSync(lock, { force: true }); }
+}
+// change(state): the patch, or null for none. Under the lock, so a check and its note are one step (two pings cannot
+// both find the hour due). true only when written.
+export function updateState(dir, change) {
   try {
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    // Whole or not at all: a reader never sees half a file (the hook notes what Samlify said while a ping writes).
-    const tmp = `${stateFile(dir)}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({ ...readState(dir), ...patch }), { mode: 0o600 });
-    fs.renameSync(tmp, stateFile(dir));
-    return true;
+    return withLock(dir, () => {
+      const patch = change(readState(dir));
+      if (!patch) return false;
+      // Whole or not at all: a reader never sees half a file.
+      const tmp = `${stateFile(dir)}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify({ ...readState(dir), ...patch }), { mode: 0o600 });
+      fs.renameSync(tmp, stateFile(dir));
+      return true;
+    });
   } catch { return false; }
 }
+export const noteState = (dir, patch) => updateState(dir, () => patch);
+// The note `key` set to now, only when it is `gap` old or more (due): the claim of a report that goes at most that often.
+const claim = (dir, key, gap, now) => updateState(dir, (st) => (due(st[key], gap, now) ? { [key]: now } : null));
 // Due when the last try is `gap` ago or more, or none reads. A time in the future (a clock set back) is due too.
-const due = (at, gap, now) => !(Number.isFinite(at) && at <= now && now - at < gap);
+export const due = (at, gap, now) => !(Number.isFinite(at) && at <= now && now - at < gap);
 
 // ---------- what Samlify last said of the account ----------
 
@@ -120,7 +146,7 @@ export const activeDue = ({ dir = configDir(), now = Date.now() } = {}) => due(r
 // The ping: the log moves aside first (what is written meanwhile counts next time), and the parts aside are deleted only
 // once the server took them, so a failed ping sends them with the next one.
 export async function sendActive({ engine, client, dir = configDir(), now = Date.now() }) {
-  if (!activeDue({ dir, now }) || !noteState(dir, { active: now })) return false;
+  if (!claim(dir, 'active', ACTIVE_GAP_MS, now)) return false;
   try { fs.renameSync(logFile(dir), path.join(dir, `activity.${now}.sending`)); } catch { /* nothing new */ }
   let parts = [];
   try { parts = fs.readdirSync(dir).filter((f) => /^activity\.\d+\.sending$/.test(f)).map((f) => path.join(dir, f)); } catch { return false; }
@@ -149,7 +175,7 @@ export async function sendSetup({ engine, client, dir = configDir() }) {
 }
 
 export async function sendSaving({ engine, client, env = process.env, dir = configDir(env), now = Date.now(), week = null }) {
-  if (!due(readState(dir).saving, SAVING_GAP_MS, now) || !noteState(dir, { saving: now })) return false;
+  if (!claim(dir, 'saving', SAVING_GAP_MS, now)) return false;
   const midnight = new Date(now);
   midnight.setHours(0, 0, 0, 0);
   const w = week ?? meterOf({ env, now, dir });
@@ -164,7 +190,7 @@ export async function sendSaving({ engine, client, env = process.env, dir = conf
 export async function sendLimits({ engine, client, env = process.env, dir = configDir(env), now = Date.now() }) {
   if (!due(readState(dir).limits, LIMITS_GAP_MS, now)) return false;
   const body = limitsPayload(client, windowsOf(dir, now), -new Date(now).getTimezoneOffset());
-  if (!body || !noteState(dir, { limits: now })) return false;
+  if (!body || !claim(dir, 'limits', LIMITS_GAP_MS, now)) return false;
   await engine.post(USAGE_PATH, body);
   return true;
 }

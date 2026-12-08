@@ -76,7 +76,7 @@ export async function startServer() {
       const k = Object.keys(body.session ?? {}).sort().join();
       return k === 'continued,size,start,turns' && Object.keys(body).length === 1 ? send(200, wire(s.save(body.session))) : send(400, { error: 'session' });
     }
-    if (req.url === '/account/api/connect/plan') return send(200, { plan: 'ok' });
+    if (req.url === '/account/api/connect/plan') return send(200, { plan: 'ok', ...(s.tier ? { tier: s.tier } : {}) });
     if (req.url === '/account/api/connect/recall') return send(200, { passages: /staging|database|region/i.test(body.query) ? s.answers : [], ...(body.session ? wire(s.save(body.session)) : {}) });
     return send(404, { error: 'path' });
   });

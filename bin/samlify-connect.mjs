@@ -62,6 +62,7 @@ import { writeLauncher, addEditors, removeEditors } from '../src/editors.mjs';
 import { newRun } from '../src/pace.mjs';
 import { NOTICE, USER_AGENT } from '../src/notice.mjs';
 import { noteActivity, activeDue, sendActive, noteSetup, sendSetup, sendUsage, noteAccess, planOff, removedNow, planDue, PLAN_PATH } from '../src/usage.mjs';
+import { notePaid, paidDue, claudePlan } from '../src/tier.mjs';
 import { noteSent, readSent, sentLines } from '../src/sent.mjs';
 import { offerMenubar, noteMenubar, menubarOn, menubarOff, menubarOut, MENUBAR_ASK, MENUBAR_LATER, MENUBAR_SOON, MENUBAR_NO, MENUBAR_OFF, MENUBAR_STUCK } from '../src/menubar.mjs';
 import { newerCopy, kick, checkOnce, installedRoot, contractOf, statusLines, pointCurrent, baseOf } from '../src/update.mjs';
@@ -208,7 +209,8 @@ async function codeFromBrowser(url) {
   if (s.status === 429) { sayErr('För många försök. Vänta en minut och kör kommandot igen.', 'Too many tries. Wait a minute and run the command again.'); process.exit(1); }
   const d = s.data;
   if (s.status !== 200 || !d || !PAIR_ID.test(String(d.pair)) || !PAIR_ID.test(String(d.secret)) || !CHECK.test(String(d.check))) gone();
-  const link = `${url}/account/connect/start?pair=${d.pair}`;
+  // The Claude plan read here (tier.mjs claudePlan), the one word, so the page charges its price (William, 8 Dec 2026).
+  const link = `${url}/account/connect/start?pair=${d.pair}&plan=${claudePlan()}`;
   const opened = await openBrowser(link);
   // Shown also under the loading bar: the check to compare, and the link when no browser opened.
   console.log(`Logga in i webbläsaren och koppla datorn. Kontrollkod: ${d.check}\nSign in in your browser and connect this computer. Check code: ${d.check}`);
@@ -368,7 +370,7 @@ async function main() {
     // The active ping (src/usage.mjs), at most once an hour, and the plan check when its note is old (src/usage.mjs), in
     // the background: the session never waits for either.
     try {
-      if ((activeDue() || planDue()) && loadDevice()?.token) spawn(process.execPath, [BIN, 'ping'], { detached: true, stdio: 'ignore' }).unref();
+      if ((activeDue() || planDue() || paidDue()) && loadDevice()?.token) spawn(process.execPath, [BIN, 'ping'], { detached: true, stdio: 'ignore' }).unref();
     } catch { /* the next start tries again */ }
     // Library work left over from a shutdown or sleep, or a saving number older than 6 hours: picked up in the background.
     try {
@@ -385,8 +387,9 @@ async function main() {
     const engine = engineOrNull(8000);
     if (engine.error) return;
     await sendActive({ engine, client: VERSION }).catch(() => {});
-    // An empty body: the answer itself (402 or 200) is the plan, noted by the engine.
-    if (planDue()) await engine.post(PLAN_PATH, {}).catch(() => {});
+    // An empty body: the answer itself (402 or 200) is the plan, noted by the engine; a 200 may name the paid tier
+    // (src/tier.mjs notePaid).
+    if (planDue() || paidDue()) await engine.post(PLAN_PATH, {}).then(notePaid, () => {});
     return;
   }
   if (cmd === 'sync') {
@@ -593,6 +596,14 @@ async function main() {
     else { sayErr('Biblioteket gick inte att radera. Försök igen.', 'The library could not be deleted. Try again.'); process.exitCode = 1; }
     return;
   }
+  if (cmd === 'redeem') {
+    // An AppSumo code (hosted src/connect-lifetime.js), also after a plan ended; Samlify words the answer. Not connected:
+    // engineOrNull's own error, which names the page where a code is redeemed instead. Refusals end as main's errors do.
+    const e = engineOrNull(8000), r = await (e.post?.('/account/api/connect/redeem', { code: rest[0] }) ?? Promise.reject(e.error));
+    if (!r?.ok) throw new PublicError(r?.line);
+    notePaid(r);
+    return console.log(r.line);
+  }
   if (cmd === 'contract') return console.log(`${VERSION} ${contractOf()}`);
   if (cmd === 'update-check') {
     const base = baseOf();
@@ -619,7 +630,7 @@ async function main() {
     return;
   }
   if (cmd === '--version') return console.log(VERSION);
-  console.error('Commands: setup, saving, sent, status, pause, resume, exclude, include, exclusions, reader on|off, saver on|off, menubar on|off, forget, uninstall');
+  console.error('Commands: setup, saving, sent, status, redeem, pause, resume, exclude, include, exclusions, reader on|off, saver on|off, menubar on|off, forget, uninstall');
   process.exit(2);
 }
 

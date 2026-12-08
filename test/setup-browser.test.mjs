@@ -29,10 +29,14 @@ test('no code: the browser opens at the pairing link, the check is shown, and af
   srv.confirmed = false; srv.sessionMode = 'ok'; srv.sessionMs = undefined;
   const t = tempHome();
   const { env, links } = fakes(t);
+  // The Claude plan Claude Code wrote on this computer (Ultra): the link names it, and nothing else of the file.
+  fs.mkdirSync(t.env.CLAUDE_CONFIG_DIR, { recursive: true });
+  fs.writeFileSync(path.join(t.env.CLAUDE_CONFIG_DIR, '.claude.json'), JSON.stringify({ oauthAccount: { organizationRateLimitTier: 'default_claude_max_20x', planDisplayName: 'Ultra', emailAddress: 'someone@example.com', organizationUuid: 'SYNTHETIC-org' } }));
   const run = runBin(['setup', '--engine', srv.url], env);
   assert.ok(await until(() => fs.existsSync(links)), 'the browser was opened');
   const link = fs.readFileSync(links, 'utf8').trim();
-  assert.equal(link, `${srv.url}/account/connect/start?pair=${srv.session.pair}`);
+  assert.equal(link, `${srv.url}/account/connect/start?pair=${srv.session.pair}&plan=max20x`);
+  assert.ok(!/someone|SYNTHETIC-org|example\.com/.test(link), 'nothing else of the file');
   assert.equal(link.includes(srv.session.secret), false, 'the secret stays in the terminal');
   // It waits: a poll or two, nothing paired yet.
   assert.ok(await until(() => srv.calls.some((c) => c.path === '/account/api/connect/session/poll')));
@@ -59,7 +63,8 @@ test('no browser to open: the link is printed, and setup still waits for it; a s
   const { env } = fakes(t);
   const r = await runBin(['setup', '--engine', srv.url], { ...env, SAMLIFY_BROWSER: path.join(t.home, 'no-such-opener') });
   assert.equal(r.status, 0, r.stderr + r.stdout);
-  assert.match(r.stdout, new RegExp(`Open this link: ${srv.url.replace(/[.]/g, '\\.')}/account/connect/start\\?pair=${srv.session.pair}`));
+  // No Claude plan on this computer: 'unknown', which samlify.com sells as Pro.
+  assert.match(r.stdout, new RegExp(`Open this link: ${srv.url.replace(/[.]/g, '\\.')}/account/connect/start\\?pair=${srv.session.pair}&plan=unknown`));
   srv.clockSkewMs = 0;
 });
 

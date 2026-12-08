@@ -7,7 +7,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { startServer, tempHome, pairedHome, writeSession, prompt, answer, runBin, CODE, ROOT } from './helpers.mjs';
 import { configDir } from '../src/device.mjs';
-import { setupPayload, activePayload, savingPayload, noteActivity, sendActive, ACTIVE_GAP_MS, USAGE_PATH } from '../src/usage.mjs';
+import { setupPayload, activePayload, savingPayload, noteActivity, sendActive, readState, ACTIVE_GAP_MS, USAGE_PATH } from '../src/usage.mjs';
+import { spawn } from 'node:child_process';
 
 const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
 const SECRET = 'Kundregister Nordvik, lösenord hunter2, /Users/someone/clients/nordvik';
@@ -101,4 +102,56 @@ test('payloads: only named numbers; a number that does not read sends nothing, a
   assert.equal(savingPayload('1.2.3', null, { ...week, saves: null }, day), null, 'a save list that does not read');
   assert.equal(savingPayload('1.2.3', 'claude 2', { ...week, times: NaN }, day).times, null);
   assert.equal(savingPayload('1.2.3', 'claude 2', week, day).claude, null);
+});
+
+// The flake of 8 December 2026: a full run once saw the active ping twice within the hour. The start hook, the ping and
+// the sync each read, change and write usage.json in their own process; one wrote back what it read before another's
+// note, and the `active` note was lost. Here, real processes at once: no note is lost, and of several pings started
+// together exactly one sends.
+const USAGE = new URL('../src/usage.mjs', import.meta.url).href;
+const run = (code, dir) => new Promise((ok, no) => {
+  const c = spawn(process.execPath, ['--input-type=module', '-e', code, dir], { stdio: ['ignore', 'ignore', 'pipe'] });
+  let err = '';
+  c.stderr.on('data', (d) => { err += d; });
+  c.on('exit', (n) => (n === 0 ? ok() : no(new Error(err))));
+});
+test('usage.json: writers in several processes at once lose no note, and pings started together send once', async () => {
+  const dir = configDir(tempHome().env);
+  const writers = Array.from({ length: 6 }, (_, w) => run(`import { noteState } from ${JSON.stringify(USAGE)};
+    const dir = process.argv[1];
+    for (let i = 0; i < 40; i++) if (!noteState(dir, { ['w${w}_' + i]: i })) process.exit(3);`, dir));
+  await Promise.all(writers);
+  const st = readState(dir);
+  for (let w = 0; w < 6; w++) for (let i = 0; i < 40; i++) assert.equal(st[`w${w}_${i}`], i, `w${w}_${i}`);
+  assert.equal(fs.existsSync(path.join(dir, 'usage.lock')), false, 'the lock is gone');
+
+  const dir2 = configDir(tempHome().env);
+  const sent = path.join(dir2, '..', 'sent.txt');
+  const now = Date.now();
+  await Promise.all(Array.from({ length: 6 }, () => run(`import fs from 'node:fs';
+    import { sendActive } from ${JSON.stringify(USAGE)};
+    const engine = { post: async () => { fs.appendFileSync(${JSON.stringify(sent)}, 'x'); return {}; } };
+    await sendActive({ engine, client: '1.2.3', dir: process.argv[1], now: ${now} });`, dir2)));
+  assert.equal(fs.readFileSync(sent, 'utf8'), 'x', 'one ping');
+});
+
+test('a lock left by a writer that died is taken once it is stale; a fresh one makes the write wait, then fail, never half write', async () => {
+  const { noteState } = await import('../src/usage.mjs');
+  const dir = configDir(tempHome().env);
+  fs.mkdirSync(dir, { recursive: true });
+  const lock = path.join(dir, 'usage.lock');
+  fs.writeFileSync(lock, '');
+  const old = new Date(Date.now() - 60_000);
+  fs.utimesSync(lock, old, old);
+  assert.equal(noteState(dir, { a: 1 }), true, 'stale lock taken');
+  fs.writeFileSync(lock, '');
+  const ahead = new Date(Date.now() + 3600_000);
+  fs.utimesSync(lock, ahead, ahead);
+  assert.equal(noteState(dir, { a: 1 }), true, 'a lock from a clock an hour ahead is stale too');
+  fs.writeFileSync(lock, '');
+  const t0 = Date.now();
+  assert.equal(noteState(dir, { b: 2 }), false, 'busy: nothing written');
+  assert.ok(Date.now() - t0 >= 900, 'it waited first');
+  assert.deepEqual(readState(dir), { a: 1 });
+  fs.rmSync(lock);
 });

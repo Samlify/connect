@@ -15,6 +15,7 @@ import path from 'node:path';
 import { formatPassages, PLAN_LINE } from './tools.mjs';
 import { searchLibrary } from './library.mjs';
 import { planOff, removedNow } from './usage.mjs';
+import { saveLimit, planChangeLine } from './tier.mjs';
 import { OWN_MARK } from './history.mjs';
 import { noteRecall } from './saving.mjs';
 import { redact } from './redact.mjs';
@@ -128,6 +129,10 @@ export async function runHook({ input, engine, write, note = noteRecall, env = p
   }
   // Samlify could not be reached twice in a row a moment ago: no save decision for 5 minutes, so no prompt waits for the timeout.
   if (side && isOffline(configDir(env))) side = null;
+  // The paid tier's weekly saving budget (tier.mjs): a Claude plan larger than the paid tier saves up to it, then no
+  // save is asked for, and one line says why, at most once a day. Recall goes on. A check that throws means no save.
+  let tierLine = null;
+  if (side) try { const l = saveLimit({ env }); if (l.stop) { side = null; tierLine = l.line; } } catch { side = null; }
   // The numbers go to Samlify while the library is searched here.
   const asked = side ? saveAnswer(engine, side.session).then((order) => ({ order }), (err) => ({ err })) : null;
   let passages = [];
@@ -142,7 +147,9 @@ export async function runHook({ input, engine, write, note = noteRecall, env = p
   const toldFile = path.join(configDir(env), 'offline-told');
   const told = fs.existsSync(toldFile);
   const reach = answer?.err?.publicMessage === UNREACHABLE ? (!told && isOffline(configDir(env)) ? OFFLINE_LINE : null) : (answer && !answer.err && told ? BACK_LINE : null);
+  // The tier line rides in o: with it no save was asked for, so there is no reach line to meet.
   const said = (o) => {
+    if (tierLine) o = { systemMessage: tierLine, ...o };
     if (!reach) return o;
     try { if (reach === OFFLINE_LINE) fs.writeFileSync(toldFile, '', { mode: 0o600 }); else fs.rmSync(toldFile, { force: true }); } catch { return o; }
     return { systemMessage: reach, ...o };
@@ -158,7 +165,7 @@ export async function runHook({ input, engine, write, note = noteRecall, env = p
     }
   }
   if (!passages.length) {
-    if (!reach) return false;
+    if (!reach && !tierLine) return false;
     write(JSON.stringify(said({})) + '\n');
     return true;
   }
@@ -217,6 +224,8 @@ export function runStart({ input, write, env = process.env, ledger = noteSave })
     // The plan saver, offered once to a person on Opus who set up before it was asked at setup: shown counts as a no
     // until they run `saver on`, and a note that cannot be written means no line (it would come back).
     if (offerSaver(env, hook.model) && noteChoice(false, env)) return emit({ systemMessage: SAVER_LINE });
+    // The Claude plan changed since the last start to one the paid Samlify tier does not cover: the line, once (tier.mjs).
+    try { const change = planChangeLine({ env }); if (change) return emit({ systemMessage: change }); } catch { /* no line */ }
     const line = meterLine(env);
     if (line) return emit({ systemMessage: line });
   }
